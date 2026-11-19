@@ -1,0 +1,6 @@
+# LF in the repository and in every checkout (rustfmt, templates embedded with
+# include_str!, shell scripts and workflows must not get CRLF on Windows).
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.icns binary

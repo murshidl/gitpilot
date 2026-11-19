@@ -172,8 +172,12 @@ pub fn py_name(name: &str) -> String {
     }
 }
 
+/// Fill placeholders. Line endings are normalized to LF: `include_str!` embeds the
+/// template bytes exactly as checked out, and a Windows checkout with
+/// `core.autocrlf=true` would otherwise put CRLF into every generated file.
 fn render(text: &str, name: &str) -> String {
-    text.replace("{{name}}", name)
+    text.replace("\r\n", "\n")
+        .replace("{{name}}", name)
         .replace("{{crate_name}}", &crate_name(name))
         .replace("{{npm_name}}", &npm_name(name))
         .replace("{{py_name}}", &py_name(name))
@@ -594,6 +598,17 @@ mod tests {
     }
 
     #[test]
+    fn rendered_templates_use_lf_even_from_a_crlf_checkout() {
+        assert_eq!(render("a\r\nb {{name}}\r\n", "x"), "a\nb x\n");
+        for t in Template::ALL {
+            for f in bundled(t) {
+                assert!(!render(f.content, "x").contains('\r'), "{t} {}", f.path);
+            }
+            assert!(!readme(t, "x").contains('\r'));
+        }
+    }
+
+    #[test]
     fn create_next_app_is_pinned_and_non_interactive() {
         let args = create_next_app_args("site");
         assert_eq!(args[1], "create-next-app@16.4.6");
@@ -605,7 +620,7 @@ mod tests {
 
     #[test]
     fn docker_template_runs_as_non_root_with_healthcheck() {
-        let dockerfile = bundled(Template::Docker)[0].content;
+        let dockerfile = &render(bundled(Template::Docker)[0].content, "svc");
         assert!(dockerfile.contains("\nUSER app\n"));
         assert!(dockerfile.contains("HEALTHCHECK"));
         assert!(!dockerfile.contains(":latest"));

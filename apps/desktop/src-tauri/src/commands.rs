@@ -1,0 +1,941 @@
+//! Tauri commands: the only entry points the web view has into the engine.
+//!
+//! Rules: every engine call runs on a blocking worker thread (never the main thread);
+//! every path is validated by [`crate::paths`]; nothing takes a shell string; one
+//! long-running operation per project (and one GitHub auth operation) at a time.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use gitpilot_core::editor::{self, Editor, EditorKind};
+use gitpilot_core::error::{Cancelled, MissingScope, SecretsBlocked, SecurityGateFailed};
+use gitpilot_core::git::{self, GitStatus, PushOutcome, SyncOutcome};
+use gitpilot_core::import::{
+    self, CiMode, HealthReport, ImportBlocked, ImportOutcome, ImportRequest, PrInfo, Proposal,
+};
+use gitpilot_core::pipeline::{self, RunSummary};
+use gitpilot_core::pipeline::{ManagedResult, ValidateReport};
+use gitpilot_core::project::{self, ProjectKind};
+use gitpilot_core::scaffold::{self, NewProjectRequest, NewProjectResult, Template, TemplateInfo};
+use gitpilot_core::scan::{self, ScanReport, ScanRequest, ToolsReport};
+use gitpilot_core::types::Visibility;
+use gitpilot_core::{auth, process};
+use serde::Serialize;
+use serde_json::Value;
+use tauri::{AppHandle, State};
+
+use crate::bridge::{Cancels, Confirmations, TauriUi};
+use crate::paths;
+
+// ------------------------------------------------------------------ errors
+
+/// Error shape the web view receives: `{kind, message, details?}`.
+#[derive(Debug, Clone, Serialize)]
+pub struct CommandError {
+    /// secrets_blocked | security_gate_failed | missing_scope | import_blocked | cancelled |
+    /// busy | invalid | error
+    pub kind: &'static str,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<Value>,
+}
+
+impl CommandError {
+    fn new(kind: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+            details: None,
+        }
+    }
+}
+
+impl From<anyhow::Error> for CommandError {
+    fn from(error: anyhow::Error) -> Self {
+        let message = format!("{error:#}");
+        let typed = |kind, details: Option<Value>| CommandError {
+            kind,
+            message: message.clone(),
+            details,
+        };
+        if let Some(blocked) = gitpilot_core::error::find::<SecretsBlocked>(&error) {
+            typed("secrets_blocked", serde_json::to_value(blocked).ok())
+        } else if let Some(gate) = gitpilot_core::error::find::<SecurityGateFailed>(&error) {
+            typed("security_gate_failed", serde_json::to_value(gate).ok())
+        } else if let Some(missing) = gitpilot_core::error::find::<MissingScope>(&error) {
+            typed("missing_scope", serde_json::to_value(missing).ok())
+        } else if let Some(blocked) = gitpilot_core::error::find::<ImportBlocked>(&error) {
+            typed("import_blocked", serde_json::to_value(blocked).ok())
+        } else if gitpilot_core::error::find::<Cancelled>(&error).is_some() {
+            typed("cancelled", None)
+        } else {
+            typed("error", None)
+        }
+    }
+}
+
+type CmdResult<T> = Result<T, CommandError>;
+
+fn invalid(error: anyhow::Error) -> CommandError {
+    CommandError::new("invalid", format!("{error:#}"))
+}
+
+// ------------------------------------------------------------------ state
+
+/// Shared app state (cheap to clone into worker threads).
+#[derive(Clone, Default)]
+pub struct AppState {
+    pub confirmations: Arc<Confirmations>,
+    pub cancels: Arc<Cancels>,
+    busy: Arc<Mutex<HashSet<String>>>,
+}
+
+/// Held while an operation runs; frees the key on drop (also on panic).
+pub struct BusyGuard {
+    busy: Arc<Mutex<HashSet<String>>>,
+    key: String,
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        self.busy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.key);
+    }
+}
+
+impl AppState {
+    /// Claim `key` (a project path or "github-auth") or fail with `busy`.
+    pub fn begin(&self, key: &str) -> CmdResult<BusyGuard> {
+        let mut busy = self
+            .busy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !busy.insert(key.to_owned()) {
+            return Err(CommandError::new(
+                "busy",
+                if key == AUTH_KEY {
+                    "A GitHub login is still waiting. Enter the code shown in GitPilot on the GitHub page, or press Cancel."
+                } else {
+                    "Another GitPilot operation is still running for this project (press Cancel there to stop it)."
+                },
+            ));
+        }
+        Ok(BusyGuard {
+            busy: self.busy.clone(),
+            key: key.to_owned(),
+        })
+    }
+
+    fn ui(&self, app: &AppHandle, op_id: &str) -> CmdResult<TauriUi<AppHandle>> {
+        let op_id = valid_op_id(op_id)?;
+        Ok(
+            TauriUi::new(Arc::new(app.clone()), op_id, self.confirmations.clone())
+                .cancellable(self.cancels.clone()),
+        )
+    }
+}
+
+const AUTH_KEY: &str = "github-auth";
+
+/// Engine result -> command result; anything after a Cancel press is `cancelled`.
+fn finish<T>(ui: &TauriUi<AppHandle>, result: anyhow::Result<T>) -> CmdResult<T> {
+    match result {
+        Err(_) if ui.was_cancelled() => Err(CommandError::new("cancelled", "Cancelled.")),
+        other => other.map_err(CommandError::from),
+    }
+}
+
+fn valid_op_id(op_id: &str) -> CmdResult<&str> {
+    if op_id.is_empty()
+        || op_id.len() > 64
+        || !op_id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    {
+        return Err(CommandError::new("invalid", "Invalid operation id"));
+    }
+    Ok(op_id)
+}
+
+/// Run blocking engine code on Tauri's blocking pool.
+async fn blocking<T, F>(f: F) -> CmdResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> CmdResult<T> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| CommandError::new("error", format!("Worker failed: {e}")))?
+}
+
+fn project(path: &str) -> CmdResult<PathBuf> {
+    paths::validate_project(path).map_err(invalid)
+}
+
+fn path_key(path: &std::path::Path) -> String {
+    path.display().to_string()
+}
+
+// ------------------------------------------------------------------ app / account
+
+#[derive(Debug, Serialize)]
+pub struct AppInfo {
+    pub version: &'static str,
+    pub platform: &'static str,
+    pub editors: Vec<Editor>,
+}
+
+#[tauri::command]
+pub async fn app_info() -> CmdResult<AppInfo> {
+    blocking(|| {
+        Ok(AppInfo {
+            version: gitpilot_core::VERSION,
+            platform: std::env::consts::OS,
+            editors: editor::detect(),
+        })
+    })
+    .await
+}
+
+#[derive(Debug, Serialize)]
+pub struct AuthStatus {
+    pub gh_installed: bool,
+    pub git_installed: bool,
+    pub logged_in: bool,
+    /// Active account.
+    pub user: Option<String>,
+    /// All accounts gh knows for github.com.
+    pub accounts: Vec<String>,
+    /// OAuth scopes of the active token (`None` = gh does not report them).
+    pub scopes: Option<Vec<String>>,
+    /// Required scopes the active token lacks (e.g. `workflow`) -> "Fix" button.
+    pub missing_scopes: Vec<String>,
+    /// Accounts came from `gh auth status --json` (else parsed from text).
+    pub structured: bool,
+}
+
+/// Account names from `gh auth status` ("Logged in to github.com account NAME (keyring)").
+pub fn parse_accounts(text: &str) -> Vec<String> {
+    let re = regex::Regex::new(r"Logged in to github\.com account ([A-Za-z0-9-]+)").unwrap();
+    let mut out: Vec<String> = Vec::new();
+    for c in re.captures_iter(text) {
+        if !out.iter().any(|a| a == &c[1]) {
+            out.push(c[1].to_owned());
+        }
+    }
+    out
+}
+
+fn valid_user(user: &str) -> CmdResult<&str> {
+    if user.is_empty()
+        || user.len() > 39
+        || user.starts_with('-')
+        || !user.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+    {
+        return Err(CommandError::new("invalid", "Invalid GitHub user name"));
+    }
+    Ok(user)
+}
+
+#[tauri::command]
+pub async fn auth_status() -> CmdResult<AuthStatus> {
+    blocking(|| {
+        let gh_installed = process::ensure_installed("gh").is_ok();
+        let git_installed = process::ensure_installed("git").is_ok();
+        let mut status = AuthStatus {
+            gh_installed,
+            git_installed,
+            logged_in: false,
+            user: None,
+            accounts: vec![],
+            scopes: None,
+            missing_scopes: vec![],
+            structured: false,
+        };
+        if !gh_installed {
+            return Ok(status);
+        }
+        // The Account screen always asks gh (Refresh after an external `gh auth` change).
+        auth::invalidate_session();
+        status.logged_in = auth::is_authenticated();
+        status.structured = auth::status_json_supported();
+        let accounts = auth::accounts().unwrap_or_default();
+        status.accounts = accounts.iter().map(|a| a.login.clone()).collect();
+        if let Some(active) = accounts.iter().find(|a| a.active) {
+            status.scopes = active.scopes.clone();
+            status.missing_scopes = active.missing_scopes();
+        }
+        status.user = if status.logged_in {
+            auth::whoami().ok()
+        } else {
+            None
+        };
+        Ok(status)
+    })
+    .await
+}
+
+/// Add the `workflow` scope to the active login (Account -> "Fix").
+#[tauri::command]
+pub async fn auth_refresh(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+) -> CmdResult<String> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    blocking(move || {
+        let _guard = state.begin(AUTH_KEY)?;
+        finish(&ui, auth::refresh(&ui))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn auth_login(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+) -> CmdResult<String> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    blocking(move || {
+        let _guard = state.begin(AUTH_KEY)?;
+        finish(&ui, auth::login(&ui))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn auth_switch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    user: String,
+) -> CmdResult<String> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    valid_user(&user)?;
+    blocking(move || {
+        let _guard = state.begin(AUTH_KEY)?;
+        finish(&ui, auth::switch(&ui, Some(&user)))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn auth_logout(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    user: String,
+) -> CmdResult<()> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    valid_user(&user)?;
+    blocking(move || {
+        let _guard = state.begin(AUTH_KEY)?;
+        finish(&ui, auth::logout(&ui, Some(&user)))
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ projects
+
+#[derive(Debug, Serialize)]
+pub struct ProjectRow {
+    /// "Private/name", "Public/name" or "registered/name".
+    pub label: String,
+    pub group: String,
+    pub name: String,
+    pub path: String,
+    pub kind: Option<ProjectKind>,
+    pub kind_label: String,
+}
+
+/// Display group of a core label: "private/x" -> "Private" (the CLI keeps its lowercase
+/// labels; the app shows the workspace folder names).
+pub fn display_group(group: &str) -> String {
+    match group {
+        "private" => "Private".to_owned(),
+        "public" => "Public".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn row(label: String, path: PathBuf, kind: Option<ProjectKind>) -> ProjectRow {
+    let (group, name) = label
+        .split_once('/')
+        .map(|(g, n)| (display_group(g), n.to_owned()))
+        .unwrap_or_else(|| (String::new(), label.clone()));
+    let label = if group.is_empty() {
+        label
+    } else {
+        format!("{group}/{name}")
+    };
+    ProjectRow {
+        kind_label: kind.map_or_else(|| "Unknown".to_owned(), |k| k.to_string()),
+        label,
+        group,
+        name,
+        path: dunce::simplified(&path).display().to_string(),
+        kind,
+    }
+}
+
+#[tauri::command]
+pub async fn projects_list() -> CmdResult<Vec<ProjectRow>> {
+    blocking(|| {
+        Ok(project::list()?
+            .into_iter()
+            .map(|p| row(p.label, p.path, p.kind))
+            .collect())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn project_add(path: String) -> CmdResult<ProjectRow> {
+    blocking(move || {
+        let folder = paths::validate_new_folder(&path).map_err(invalid)?;
+        let (name, path) = project::register(&folder)?;
+        let kind = project::detect(&path).ok();
+        Ok(row(format!("registered/{name}"), path, kind))
+    })
+    .await
+}
+
+#[derive(Debug, Serialize)]
+pub struct ChangedFile {
+    /// Two-letter `git status --short` code (e.g. " M", "??").
+    pub status: String,
+    pub file: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ProjectDetail {
+    pub path: String,
+    pub kind_label: String,
+    pub is_repo: bool,
+    pub git: Option<GitStatus>,
+    pub changes: Vec<ChangedFile>,
+    pub github_url: Option<String>,
+    pub has_pipeline_config: bool,
+    /// Why `git` is missing (e.g. not a repository).
+    pub note: Option<String>,
+}
+
+pub fn parse_short_status(text: &str) -> Vec<ChangedFile> {
+    text.lines()
+        .filter(|l| l.len() > 3)
+        .map(|l| ChangedFile {
+            status: l[..2].to_owned(),
+            file: l[3..].trim_matches('"').to_owned(),
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub async fn project_detail(path: String) -> CmdResult<ProjectDetail> {
+    blocking(move || {
+        let path = project(&path)?;
+        let kind_label =
+            project::detect(&path).map_or_else(|_| "Unknown".to_owned(), |k| k.to_string());
+        let has_pipeline_config = gitpilot_core::config::pipeline_file(&path).exists();
+        let display = dunce::simplified(&path).display().to_string();
+        match git::status(&path) {
+            Ok(status) => Ok(ProjectDetail {
+                path: display,
+                kind_label,
+                is_repo: true,
+                changes: parse_short_status(&status.changes),
+                github_url: paths::github_web_url(&status.origin),
+                git: Some(status),
+                has_pipeline_config,
+                note: None,
+            }),
+            Err(error) => Ok(ProjectDetail {
+                path: display,
+                kind_label,
+                is_repo: false,
+                git: None,
+                changes: vec![],
+                github_url: None,
+                has_pipeline_config,
+                note: Some(format!("{error:#}")),
+            }),
+        }
+    })
+    .await
+}
+
+/// Latest Actions run (CI badge). `None` when the repository has no runs.
+#[tauri::command]
+pub async fn project_ci(path: String) -> CmdResult<Option<RunSummary>> {
+    blocking(move || {
+        let path = project(&path)?;
+        if git::origin(&path)
+            .ok()
+            .flatten()
+            .and_then(|o| paths::github_web_url(&o))
+            .is_none()
+        {
+            return Ok(None);
+        }
+        Ok(pipeline::runs(&path, 1)?.into_iter().next())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn runs_list(path: String, limit: Option<u32>) -> CmdResult<Vec<RunSummary>> {
+    blocking(move || {
+        let path = project(&path)?;
+        Ok(pipeline::runs(&path, limit.unwrap_or(15).clamp(1, 50))?)
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ push / sync / scan
+
+pub fn valid_message(message: &str) -> CmdResult<String> {
+    let message = message.trim();
+    if message.is_empty() {
+        return Err(CommandError::new("invalid", "Enter a commit message."));
+    }
+    if message.len() > 5000 || message.contains('\0') {
+        return Err(CommandError::new("invalid", "Invalid commit message."));
+    }
+    Ok(message.to_owned())
+}
+
+#[tauri::command]
+pub async fn push(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+    message: String,
+) -> CmdResult<PushOutcome> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    let message = valid_message(&message)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        // yes = false: the commit is always confirmed in the app's review modal.
+        finish(&ui, git::push_changes(&ui, &path, &message, false))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn sync(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+) -> CmdResult<SyncOutcome> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(&ui, git::sync(&ui, &path))
+    })
+    .await
+}
+
+/// Full scan with project settings (= `gitpilot scan`). The gate result is
+/// `report.passed`; the report is returned either way.
+#[tauri::command]
+pub async fn scan(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+) -> CmdResult<ScanReport> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(&ui, scan::run(&ui, ScanRequest::new(path)))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn scan_tools(path: String) -> CmdResult<ToolsReport> {
+    blocking(move || {
+        let path = project(&path)?;
+        Ok(scan::tools(Some(path))?)
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ new project
+
+#[tauri::command]
+pub fn templates_list() -> Vec<TemplateInfo> {
+    scaffold::templates()
+}
+
+/// `project new --template` (folder created inside the workspace root).
+#[tauri::command]
+pub async fn project_new(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    name: String,
+    template: Template,
+    visibility: Visibility,
+    publish: bool,
+) -> CmdResult<NewProjectResult> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    scaffold::valid_project_name(name.trim()).map_err(invalid)?;
+    blocking(move || {
+        let _guard = state.begin(&format!("new:{}", name.trim()))?;
+        finish(
+            &ui,
+            scaffold::create(
+                &ui,
+                &NewProjectRequest {
+                    name: name.trim().to_owned(),
+                    template,
+                    visibility,
+                    publish,
+                    // The publish step is confirmed in the wizard modal (PUBLIC separately).
+                    yes: false,
+                },
+            ),
+        )
+    })
+    .await
+}
+
+/// OWNER/NAME for "clone from GitHub".
+pub fn valid_repo(repo: &str) -> CmdResult<&str> {
+    let repo = repo.trim();
+    let ok = repo.split_once('/').is_some_and(|(owner, name)| {
+        !name.contains('/')
+            && gitpilot_core::util::valid_name(owner).is_ok()
+            && gitpilot_core::util::valid_name(name).is_ok()
+            && !owner.starts_with('-')
+            && !name.starts_with('-')
+    });
+    if !ok {
+        return Err(CommandError::new(
+            "invalid",
+            "Enter the repository as OWNER/NAME, e.g. murshidl/my-project.",
+        ));
+    }
+    Ok(repo)
+}
+
+/// Clone OWNER/NAME into Private/ or Public/ (existing clone flow).
+#[tauri::command]
+pub async fn project_clone(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    repo: String,
+) -> CmdResult<ProjectRow> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    let repo = valid_repo(&repo)?.to_owned();
+    blocking(move || {
+        let _guard = state.begin(&format!("clone:{repo}"))?;
+        let path = finish(&ui, project::clone_remote(&ui, &repo))?;
+        let path = dunce::canonicalize(&path).unwrap_or(path);
+        let kind = project::detect(&path).ok();
+        let label = project::list()?
+            .into_iter()
+            .find(|p| dunce::canonicalize(&p.path).ok().as_ref() == Some(&path))
+            .map(|p| p.label)
+            .unwrap_or_else(|| format!("registered/{}", path.display()));
+        Ok(row(label, path, kind))
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ import
+
+/// Read-only health report of a known project (pick + register it with `project_add`).
+#[tauri::command]
+pub async fn import_analyze(path: String) -> CmdResult<HealthReport> {
+    blocking(move || {
+        let path = project(&path)?;
+        Ok(import::analyze(&path)?)
+    })
+    .await
+}
+
+/// Files GitPilot would write (resolves action pins with gh; writes nothing).
+#[tauri::command]
+pub async fn import_preview(path: String, mode: CiMode) -> CmdResult<Proposal> {
+    blocking(move || {
+        let path = project(&path)?;
+        let ui = gitpilot_core::RecordingUi::default();
+        Ok(import::propose(&ui, &path, mode)?)
+    })
+    .await
+}
+
+/// Apply via pull request (or publish for a folder without git/origin).
+#[tauri::command]
+pub async fn import_apply(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+    mode: CiMode,
+) -> CmdResult<ImportOutcome> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(
+            &ui,
+            import::apply(
+                &ui,
+                &ImportRequest {
+                    path,
+                    mode,
+                    visibility: Some(Visibility::Private),
+                    // Confirmed in the app's modal with the staged-file list.
+                    yes: false,
+                },
+            ),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn pr_status(path: String, number: Option<u64>) -> CmdResult<Option<PrInfo>> {
+    blocking(move || {
+        let path = project(&path)?;
+        Ok(match number {
+            Some(n) => Some(import::pr_status(&path, n)?),
+            None => import::find_setup_pr(&path)?,
+        })
+    })
+    .await
+}
+
+/// Squash-merge GitPilot's setup PR (engine refuses unless checks are green; the
+/// `merge_pr` confirmation is always asked).
+#[tauri::command]
+pub async fn pr_merge(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+    number: u64,
+) -> CmdResult<PrInfo> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(&ui, import::merge(&ui, &path, number))
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ managed workflow
+
+/// `pipeline validate` state (managed / hand edited) or `None` without gitpilot.toml.
+#[tauri::command]
+pub async fn pipeline_state(path: String) -> CmdResult<Option<ValidateReport>> {
+    blocking(move || {
+        let path = project(&path)?;
+        if !gitpilot_core::config::pipeline_file(&path).exists()
+            || !gitpilot_core::pipeline::workflow_path(&path).exists()
+        {
+            return Ok(None);
+        }
+        let ui = gitpilot_core::RecordingUi::default();
+        Ok(Some(gitpilot_core::pipeline::validate(&ui, &path)?))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn pipeline_resync(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+) -> CmdResult<ManagedResult> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(&ui, gitpilot_core::pipeline::resync(&ui, &path))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn pipeline_eject(path: String) -> CmdResult<ManagedResult> {
+    blocking(move || {
+        let path = project(&path)?;
+        Ok(gitpilot_core::pipeline::eject(&path)?)
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ open
+
+#[tauri::command]
+pub async fn open_editor(
+    path: String,
+    file: Option<String>,
+    line: Option<u32>,
+    editor: Option<EditorKind>,
+) -> CmdResult<()> {
+    blocking(move || {
+        let path = project(&path)?;
+        let file = paths::validate_file_arg(file.as_deref()).map_err(invalid)?;
+        let chosen = editor::find(editor)?;
+        editor::open(&chosen, &path, file.as_deref(), line).map_err(invalid)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn open_folder(path: String) -> CmdResult<()> {
+    blocking(move || {
+        let path = project(&path)?;
+        Ok(editor::open_folder(&path)?)
+    })
+    .await
+}
+
+/// Only `https://github.com/...` (repository pages and Actions runs).
+pub fn valid_github_url(url: &str) -> CmdResult<&str> {
+    editor::validate_url(url).map_err(invalid)?;
+    if editor::url_host(url).as_deref() != Some("github.com") {
+        return Err(CommandError::new(
+            "invalid",
+            "Only github.com links can be opened.",
+        ));
+    }
+    Ok(url)
+}
+
+#[tauri::command]
+pub async fn open_url(url: String) -> CmdResult<()> {
+    valid_github_url(&url)?;
+    blocking(move || Ok(editor::open_url(&url)?)).await
+}
+
+/// Stop a running operation (kills its child process; an open confirmation = "no").
+#[tauri::command]
+pub fn cancel_op(state: State<'_, AppState>, op_id: String) -> bool {
+    state.cancels.cancel(&op_id)
+}
+
+#[tauri::command]
+pub fn confirm_answer(state: State<'_, AppState>, id: u64, accepted: bool) -> bool {
+    state.confirmations.answer(id, accepted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_engine_errors_keep_their_kind_and_details() {
+        let blocked: anyhow::Error = SecretsBlocked::new(vec![], false).into();
+        let e = CommandError::from(blocked.context("push failed"));
+        assert_eq!(e.kind, "secrets_blocked");
+        assert_eq!(e.details.as_ref().unwrap()["in_history"], false);
+        assert!(e.message.starts_with("push failed: 0 secret(s)"));
+        assert_eq!(
+            CommandError::from(anyhow::Error::from(Cancelled)).kind,
+            "cancelled"
+        );
+        assert_eq!(CommandError::from(anyhow::anyhow!("boom")).kind, "error");
+        let json = serde_json::to_value(CommandError::from(anyhow::anyhow!("boom"))).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"kind": "error", "message": "boom"})
+        );
+    }
+
+    #[test]
+    fn one_operation_per_project() {
+        let state = AppState::default();
+        let guard = state.begin("/p").unwrap();
+        assert_eq!(state.begin("/p").err().unwrap().kind, "busy");
+        let other = state.begin("/q").unwrap();
+        drop(guard);
+        assert!(state.begin("/p").is_ok());
+        drop(other);
+    }
+
+    #[test]
+    fn input_validation() {
+        assert!(valid_op_id("7f0c-11aa").is_ok());
+        assert!(valid_op_id("").is_err());
+        assert!(valid_op_id("a b").is_err());
+        assert!(valid_user("murshidl").is_ok());
+        assert!(valid_user("--hostname").is_err());
+        assert!(valid_user("a;b").is_err());
+        assert_eq!(valid_message("  fix  ").unwrap(), "fix");
+        assert!(valid_message("   ").is_err());
+        assert!(valid_github_url("https://github.com/o/r/actions/runs/1").is_ok());
+        assert!(valid_github_url("https://evil.example/github.com").is_err());
+        assert!(valid_github_url("https://github.com.evil.example/").is_err());
+        assert!(valid_github_url("javascript:alert(1)").is_err());
+    }
+
+    #[test]
+    fn phase4_errors_inputs_and_labels() {
+        let missing: anyhow::Error = MissingScope {
+            scope: "workflow".into(),
+            account: "murshidl".into(),
+        }
+        .into();
+        let e = CommandError::from(missing);
+        assert_eq!(e.kind, "missing_scope");
+        assert_eq!(e.details.as_ref().unwrap()["scope"], "workflow");
+        let blocked: anyhow::Error = ImportBlocked { failed: vec![] }.into();
+        assert_eq!(CommandError::from(blocked).kind, "import_blocked");
+        assert!(valid_repo("murshidl/app").is_ok());
+        assert!(valid_repo("murshidl/app/extra").is_err());
+        assert!(valid_repo("--upload-pack=x/y").is_err());
+        assert!(valid_repo("a b/c").is_err());
+        assert!(valid_repo("noslash").is_err());
+        assert_eq!(display_group("private"), "Private");
+        assert_eq!(display_group("public"), "Public");
+        assert_eq!(display_group("registered"), "registered");
+        let r = row("private/demo".into(), PathBuf::from("/x/demo"), None);
+        assert_eq!(
+            (r.group.as_str(), r.label.as_str()),
+            ("Private", "Private/demo")
+        );
+        let r = row("registered/app".into(), PathBuf::from("/x/app"), None);
+        assert_eq!(r.label, "registered/app");
+    }
+
+    #[test]
+    fn parses_accounts_and_short_status() {
+        let text = "github.com\n  ✓ Logged in to github.com account murshidl (keyring)\n  - Active account: true\n\n  ✓ Logged in to github.com account comstar-bot (keyring)\n  - Active account: false\n";
+        assert_eq!(parse_accounts(text), vec!["murshidl", "comstar-bot"]);
+        let changes = parse_short_status(" M README.md\n?? creds.py\nR  a -> b\n");
+        assert_eq!(changes.len(), 3);
+        assert_eq!(changes[0].status, " M");
+        assert_eq!(changes[0].file, "README.md");
+        assert_eq!(changes[1].status, "??");
+    }
+}

@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/gitpilot-core", "crates/gitpilot-cli", "apps/desktop/src-tauri"]
+# `cargo build/test/install` without -p or --workspace stay CLI-only; the desktop app is
+# built with its own commands (apps/desktop: npm run tauri dev / build).
+default-members = ["crates/gitpilot-core", "crates/gitpilot-cli"]
+
+[workspace.package]
+version = "0.5.0"
+edition = "2024"
+authors = ["GitPilot contributors"]
+license = "MIT"
+
+[workspace.dependencies]
+gitpilot-core = { path = "crates/gitpilot-core", version = "0.5.0" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+dialoguer = "0.11"
+directories = "5"
+dunce = "1"
+globset = "0.4"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+toml = "1"

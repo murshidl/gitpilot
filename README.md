@@ -1,0 +1,110 @@
+# GitPilot
+
+Portable GitHub project manager and CI/CD workflow generator, written in Rust.
+
+GitPilot connects to GitHub through GitHub CLI, manages Private/Public project workspaces,
+publishes and syncs repositories safely (no force-push, no history rewrite), generates GitHub
+Actions CI/CD workflows for Rust, Node.js, Python, Go, .NET, static and Docker projects, and
+**scans projects for secrets, vulnerable code, vulnerable dependencies and misconfigurations**.
+
+## Requirements
+
+- Rust (stable, edition 2024), Git, GitHub CLI (`gh`)
+- Security scanners (optional but recommended): gitleaks, Semgrep, Trivy 0.69.3 —
+  or Docker, which GitPilot uses to run any scanner that is not installed
+
+## Quick start
+
+```sh
+cargo install --path crates/gitpilot-cli
+gitpilot auth login            # browser login via GitHub CLI (incl. the `workflow` scope)
+gitpilot workspace init        # creates Private/ and Public/
+gitpilot                       # interactive manager
+```
+
+## Create & import (v0.5.0)
+
+| Task | Command |
+|---|---|
+| New project from a template | `gitpilot project new NAME --template rust\|node-ts\|python\|static\|docker\|nextjs [--public] [--publish] [--open]` |
+| Onboard an existing project via PR | `gitpilot project import --path PATH [--mode keep\|side-by-side\|take-over] [--dry-run]` |
+| Setup PR checks / merge when green | `gitpilot project pr --path PATH [--merge]` |
+| Add the `workflow` scope | `gitpilot auth refresh` |
+| Hand-edited GitPilot workflow | `gitpilot pipeline resync` (overwrite) or `gitpilot pipeline eject` (stop managing) |
+
+New projects get README, `.gitignore`, `.gitattributes`, `gitpilot.toml`, a SHA-pinned workflow,
+`git init -b main` and a first commit through the secret gate. Templates are bundled (offline);
+`nextjs` runs the pinned `create-next-app@16.4.6`. Import is read-only until you apply; applying
+writes only `gitpilot.toml` + `.github/workflows/gitpilot.yml` (take-over also removes the other
+workflow files) on branch `gitpilot/setup` and opens a pull request — the default branch is never
+pushed. Generated workflows start with `# managed-by: gitpilot`; files without it are never overwritten.
+
+## Common commands
+
+| Task | Command |
+|---|---|
+| Publish a project as a private repo | `gitpilot publish --path PATH --private` |
+| Commit and push (secret-gated) | `gitpilot push --path PATH -m "message"` |
+| Fast-forward sync | `gitpilot sync --path PATH` |
+| Generate CI (+ security job) | `gitpilot pipeline init --path PATH` |
+| Generate CI + Docker/GHCR deploy | `gitpilot pipeline init --path PATH --with-deploy` |
+| Run CI + security locally | `gitpilot pipeline run --path PATH` |
+| Lock Actions to commit SHAs | `gitpilot pipeline pin --path PATH` |
+| Security scan | `gitpilot scan --path PATH` |
+| Scan a built image too | `gitpilot scan --path PATH --image myapp:latest` |
+| Which scanners are available | `gitpilot scan --tools` |
+| GitHub Actions status | `gitpilot pipeline status --path PATH` |
+
+`gitpilot scan` exits non-zero when a finding is at or above `fail_on` (default `high`),
+so it can gate scripts and hooks. `--json report.json` writes the full report.
+
+## Layout (v0.5.0)
+
+GitPilot is a Cargo workspace:
+
+| Crate | What it is |
+|---|---|
+| `crates/gitpilot-core` | The engine (library): auth, config, projects, Git, GitHub, pipelines, scanning. No terminal I/O; reports progress through a `Ui` trait and returns typed, serializable results. |
+| `crates/gitpilot-cli` | The `gitpilot` binary: Clap commands, the Dialoguer wizard and `TerminalUi`. |
+| `apps/desktop` | The desktop app (Tauri 2 + React/TypeScript): crate `gitpilot-app` on the same `gitpilot-core`. |
+
+See `docs/ARCHITECTURE.md`.
+
+## Desktop app
+
+Screens: GitHub account (login with browser, switch, logout), Projects (Private/Public/registered,
+technology, CI badge, add folder), project Overview (branch, origin, changed files, Open in VS Code /
+folder / GitHub), Push & Sync (staged-file review, confirm modal, live gate steps, secret findings with
+file:line and "Open in VS Code"), Security (scanner status incl. "Docker engine not running", findings
+-> open at line, gate result) and Actions (recent runs, live refresh while a run is in progress).
+v0.5.0 adds New project (template cards -> name/visibility -> options -> live progress -> Open in
+VS Code / GitHub / Actions), Add existing (folder or clone -> read-only health report ✓/⚠/✗ -> CI mode ->
+YAML preview -> Apply via PR -> live PR checks -> Merge when green), token scopes with a "Fix" button
+on Account, and Re-sync / Eject for hand-edited workflows on Overview.
+
+Requires Node.js 20+ and, on Windows, the WebView2 runtime (preinstalled on Windows 10/11).
+
+```sh
+cd apps/desktop
+npm ci
+npm run tauri dev      # development window
+npm run tauri build    # release exe + NSIS installer (target/release, target/release/bundle/nsis)
+```
+
+## Documentation
+
+- `docs/SECURITY.md` — security model and scanning
+- `docs/CI_CD_GUIDE.md` — CI/CD setup and deployment runbook
+- `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`
+- `examples/gitpilot.toml` — every per-project option with defaults
+
+## Development
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --locked          # core + cli + desktop app crate
+cargo install --path crates/gitpilot-cli --force --locked
+cd apps/desktop && npm ci && npm run typecheck && npm test && npm run build
+node e2e/run.cjs                          # optional: mocked-IPC Playwright click-through (needs playwright)
+```

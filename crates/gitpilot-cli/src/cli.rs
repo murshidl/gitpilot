@@ -1,0 +1,295 @@
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand};
+use gitpilot_core::import::CiMode;
+use gitpilot_core::scaffold::Template;
+use gitpilot_core::scan::{ScanKind, Severity};
+use gitpilot_core::types::Target;
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "gitpilot",
+    version,
+    about = "Portable GitHub and CI/CD manager"
+)]
+#[command(after_help = "Run without arguments to open the interactive setup and project manager.")]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Commands>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Commands {
+    /// Authenticate with GitHub (the very first step)
+    Auth {
+        #[command(subcommand)]
+        action: AuthAction,
+    },
+    /// Manage GitPilot's machine-local configuration
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+    /// Create or inspect project workspaces
+    Workspace {
+        #[command(subcommand)]
+        action: WorkspaceAction,
+    },
+    /// Create, discover, register, or clone projects
+    Project {
+        #[command(subcommand)]
+        action: ProjectAction,
+    },
+    /// Create a new PRIVATE/PUBLIC GitHub repository and upload a local project
+    Publish {
+        #[arg(long)]
+        path: Option<PathBuf>,
+        #[arg(long)]
+        name: Option<String>,
+        /// Upload as public (default is private unless inside Public/)
+        #[arg(long, conflicts_with = "private")]
+        public: bool,
+        #[arg(long, conflicts_with = "public")]
+        private: bool,
+        /// Skip the final interactive confirmation (not secret checks)
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Stage reviewed files, commit changes, and push (never force-push)
+    Push {
+        #[arg(long)]
+        path: Option<PathBuf>,
+        #[arg(short, long, default_value = "Update project")]
+        message: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Safely fetch, fast-forward and push committed changes
+    Sync {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Manage GitHub repository links, visibility and listing
+    Repo {
+        #[command(subcommand)]
+        action: RepoAction,
+    },
+    /// Detect technology, generate CI/CD, run checks and monitor actions
+    Pipeline {
+        #[command(subcommand)]
+        action: PipelineAction,
+    },
+    /// Scan for leaked secrets, vulnerable code, vulnerable dependencies and misconfigurations
+    #[command(
+        after_help = "Examples:\n  gitpilot scan\n  gitpilot scan --path C:\\Projects\\app --fail-on medium\n  gitpilot scan --only secrets,deps --json report.json\n  gitpilot scan --image myapp:latest\n  gitpilot scan --tools"
+    )]
+    Scan {
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// Fail when a finding is at or above this level (default from gitpilot.toml, else high)
+        #[arg(long, value_enum)]
+        fail_on: Option<Severity>,
+        /// Run only some scanners (comma separated)
+        #[arg(long, value_enum, value_delimiter = ',')]
+        only: Vec<ScanKind>,
+        /// Scan only the working tree for secrets, not the whole Git history
+        #[arg(long)]
+        no_history: bool,
+        /// Do not fall back to Docker images for missing scanners
+        #[arg(long)]
+        no_docker: bool,
+        /// Write the full report as JSON
+        #[arg(long)]
+        json: Option<PathBuf>,
+        /// Also scan a local container image (e.g. myapp:latest) for vulnerable packages
+        #[arg(long)]
+        image: Option<String>,
+        /// Show which scanners are installed / available via Docker, then exit
+        #[arg(long)]
+        tools: bool,
+    },
+    /// Manually trigger staging or production deployment workflow
+    Deploy {
+        #[arg(value_enum)]
+        target: Target,
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Show current account, project status and pipeline state
+    Status {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Open the interactive manager
+    Wizard,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AuthAction {
+    /// Browser login (requests the `workflow` scope so generated workflows can be pushed)
+    Login,
+    /// Show gh's status plus GitPilot's scope check
+    Status,
+    /// Add the `workflow` scope to the active login (gh auth refresh -s workflow)
+    Refresh,
+    /// Show accounts known to GitHub CLI
+    Accounts,
+    /// Switch the active authenticated GitHub.com account
+    Switch {
+        #[arg(long)]
+        user: Option<String>,
+    },
+    Logout {
+        #[arg(long)]
+        user: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ConfigAction {
+    Show,
+    SetRoot { path: PathBuf },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WorkspaceAction {
+    /// Create Private/ and Public/ in the configured root
+    Init,
+    /// List projects in Private/ and Public/
+    Scan,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProjectAction {
+    /// Create a new local project folder; with --template a ready project (git, first
+    /// commit, gitpilot.toml + pinned workflow), optionally published
+    #[command(
+        after_help = "Examples:\n  gitpilot project new my-tool --template rust --publish --open\n  gitpilot project new site --template nextjs --private --publish\n\nWithout --template only an empty folder with README/.gitignore is created (as before)."
+    )]
+    New {
+        name: String,
+        /// rust, node-ts, python, static, docker or nextjs (create-next-app)
+        #[arg(long, value_enum)]
+        template: Option<Template>,
+        #[arg(long, conflicts_with = "private")]
+        public: bool,
+        #[arg(long, conflicts_with = "public")]
+        private: bool,
+        /// Create the GitHub repository and push (asks first; PUBLIC asks separately)
+        #[arg(long, requires = "template")]
+        publish: bool,
+        /// Open the new project in VS Code / Cursor
+        #[arg(long, requires = "template")]
+        open: bool,
+    },
+    /// Onboard an existing project: health report, then GitPilot setup via a pull request
+    /// (branch gitpilot/setup; the default branch is never pushed)
+    Import {
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// What happens to existing workflows
+        #[arg(long, value_enum, default_value_t = CiMode::SideBySide)]
+        mode: CiMode,
+        /// Skip the commit/push confirmation for the setup pull request
+        #[arg(long)]
+        yes_pr: bool,
+        /// Only print the health report and the proposed files
+        #[arg(long)]
+        dry_run: bool,
+        /// Folder without git/origin: publish as PUBLIC (default private; asks separately)
+        #[arg(long)]
+        public: bool,
+    },
+    /// Show GitPilot's setup pull request and its checks; --merge squash-merges it when green
+    Pr {
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// PR number (default: the gitpilot/setup PR)
+        #[arg(long)]
+        number: Option<u64>,
+        #[arg(long)]
+        merge: bool,
+    },
+    /// Register an existing folder without moving it
+    Add { path: PathBuf },
+    /// List all workspace and registered projects
+    List,
+    /// Identify the technology of a project
+    Detect {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Clone an existing GitHub repository into Private/ or Public/
+    Clone { repo: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RepoAction {
+    /// Link an existing local Git project to an existing GitHub repository
+    Link {
+        repo: String,
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    List {
+        #[arg(long)]
+        owner: Option<String>,
+    },
+    /// Check remote visibility; does not change it
+    Info {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PipelineAction {
+    /// Create a project config and GitHub Actions workflow
+    Init {
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// Include Docker image publishing and self-hosted runner deployment jobs
+        #[arg(long)]
+        with_deploy: bool,
+        /// Replace an existing generated workflow (does not replace gitpilot.toml)
+        #[arg(long)]
+        force: bool,
+    },
+    /// Re-resolve every GitHub Action to its current commit SHA and regenerate the workflow
+    Pin {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Verify local project pipeline configuration and detect prerequisites
+    Validate {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Overwrite a hand-edited GitPilot workflow with the generated version
+    Resync {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Stop managing the workflow (managed = false); GitPilot never regenerates it again
+    Eject {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Execute detected checks locally (may execute project build scripts)
+    Run {
+        #[arg(long)]
+        path: Option<PathBuf>,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// View GitHub Actions runs for the project
+    Status {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// View the most recent GitHub Actions run logs interactively
+    Watch {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+}

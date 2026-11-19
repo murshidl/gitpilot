@@ -1,0 +1,84 @@
+GITPILOT - WINDOWS QUICKSTART
+============================
+
+IMPORTANT: GitPilot is a Rust SOURCE project. Compile it on your computer.
+GitPilot does NOT contain a GitHub token or your account credentials.
+
+STEP 1: Install prerequisites (PowerShell, if missing)
+  winget install --id Git.Git -e
+  winget install --id GitHub.cli -e
+  Check Rust: cargo --version
+  If Rust is not installed, install the official rustup toolchain first.
+  Close and reopen PowerShell after installing tools.
+
+STEP 2: Extract GitPilot.zip, open PowerShell in its GitPilot folder
+  cd "C:\Users\CSS\Downloads\GitPilot"
+  cargo build
+  cargo test --workspace
+
+STEP 3: CONNECT GITHUB FIRST (browser login)
+  cargo run -- auth login
+  cargo run -- auth status
+
+STEP 4: Open the manager
+  cargo run
+
+OPTIONAL: Install the GitPilot command for every terminal on this PC
+  cargo install --path crates/gitpilot-cli --force --locked
+  gitpilot
+
+WORKSPACE
+  gitpilot workspace init
+  gitpilot config show
+  gitpilot config set-root "C:\Users\CSS\Documents\projects"
+
+UPLOAD A PRIVATE EXISTING PROJECT
+  gitpilot publish --path "C:\Users\CSS\Downloads\Health_care" --private
+  (Create/commit review; no existing origin is allowed.)
+
+CONNECT A NEW PC TO SAME GITHUB ACCOUNT
+  1. Install Git, gh, Rust and GitPilot on that PC.
+  2. Run gitpilot auth login (browser).
+  3. gitpilot project clone murshidl/Health_care_startup
+  4. Continue working; use gitpilot sync / gitpilot push.
+
+SWITCH GITHUB ACCOUNT
+  gitpilot auth login                   (add another account via browser)
+  gitpilot auth accounts
+  gitpilot auth switch --user USERNAME
+
+ADD CI/CD TO A CODE PROJECT
+  gitpilot pipeline init --path "C:\path\to\project"
+  gitpilot pipeline validate --path "C:\path\to\project"
+  gitpilot push --path "C:\path\to\project" -m "Add CI"
+  gitpilot pipeline status --path "C:\path\to\project"
+
+OPTIONAL DEPLOYMENT FOR DOCKER PROJECT (requires servers/runners)
+  gitpilot pipeline init --path "C:\path\to\project" --with-deploy
+  Edit gitpilot.toml to match your Linux staging/production servers.
+  Run gitpilot pipeline init --force --path ... to regenerate workflow.
+  Push, then gitpilot deploy staging --path ...
+  Production requires explicit request; automatic rollback is NOT included.
+
+DESKTOP APP
+  Needs Node.js 20+ (winget install OpenJS.NodeJS.LTS) and WebView2 (built into Windows 10/11).
+  Log in once first (gitpilot auth login) or use the app's Account screen.
+  cd apps\desktop
+  npm ci
+  npm run tauri dev                     (opens the GitPilot window)
+  npm run tauri build                   (release build)
+    exe:       ..\..\target\release\gitpilot-app.exe
+    installer: ..\..\target\release\bundle\nsis\GitPilot_0.5.0_x64-setup.exe
+  Docker Desktop must be running for Semgrep/Trivy; the Security screen shows
+  "engine not running" when it is stopped (quit Docker Desktop, wsl --shutdown, restart).
+
+CREATE AND IMPORT (v0.5.0)
+  gh auth status must list the 'workflow' scope (gitpilot auth refresh adds it).
+  gitpilot project new my-tool --template rust --publish --open
+  gitpilot project new my-site --template nextjs --publish      (needs Node.js + npm)
+  gitpilot project import --path "C:\path\to\existing" --dry-run   (health report + proposal only)
+  gitpilot project import --path "C:\path\to\existing"             (branch gitpilot/setup + pull request)
+  gitpilot project pr --path "C:\path\to\existing" --merge         (only when every check is green)
+  The import refuses a dirty working tree and blocks on tracked .env/key files or secrets.
+
+READ: README.md and docs/CI_CD_GUIDE.md

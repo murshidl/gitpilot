@@ -1,0 +1,16 @@
+/target/
+.env
+.env.*
+!.env.example
+*.log
+*.pem
+*.key
+.DS_Store
+Thumbs.db
+node_modules/
+dist/
+# Transfer bundles and screenshots never belong in the repository.
+_transfer/
+*.tar
+*.tgz
+apps/desktop/e2e/shots/

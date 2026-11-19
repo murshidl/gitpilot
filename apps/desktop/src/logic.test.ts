@@ -1,0 +1,257 @@
+import { describe, expect, it } from "vitest";
+import {
+  applyStep,
+  atOrAbove,
+  confirmIsDangerous,
+  groupProjects,
+  location,
+  mapLimit,
+  openable,
+  pollDelay,
+  relativeTime,
+  runBadge,
+  scannerState,
+  FAST_POLL_MS,
+  SLOW_POLL_MS,
+  type Step,
+  canApply,
+  canMerge,
+  checksBadge,
+  countLevels,
+  defaultMode,
+  isWorkflowScopeMissing,
+  prPollDelay,
+  projectNameError,
+  STEP_TITLES,
+} from "./logic";
+import type { Finding, HealthReport, PrInfo, RunSummary } from "./types";
+
+const run = (status: string, conclusion = ""): RunSummary => ({
+  id: 1,
+  title: "t",
+  workflow: "GitPilot CI/CD",
+  branch: "main",
+  event: "push",
+  status,
+  conclusion,
+  created_at: "2026-11-18T08:00:00Z",
+  url: "https://github.com/o/r/actions/runs/1",
+});
+
+describe("CI badge and polling", () => {
+  it("maps run states to badges", () => {
+    expect(runBadge(null)).toEqual({ tone: "none", text: "no runs" });
+    expect(runBadge(run("completed", "success")).tone).toBe("ok");
+    expect(runBadge(run("completed", "failure")).tone).toBe("fail");
+    expect(runBadge(run("in_progress")).text).toBe("in progress");
+    expect(runBadge(run("queued")).tone).toBe("running");
+  });
+
+  it("polls fast while a run is active or just after opening", () => {
+    expect(pollDelay([run("in_progress")], 10 * 60_000)).toBe(FAST_POLL_MS);
+    expect(pollDelay([run("completed", "success")], 1_000)).toBe(FAST_POLL_MS);
+    expect(pollDelay([run("completed", "success")], 10 * 60_000)).toBe(SLOW_POLL_MS);
+  });
+});
+
+describe("progress steps", () => {
+  it("marks the matching running step finished", () => {
+    let steps: Step[] = [];
+    steps = applyStep(steps, { type: "step_started", kind: "stage", label: "git add -A" });
+    steps = applyStep(steps, {
+      type: "step_started",
+      kind: "secret_scan_staged",
+      label: "Secret scan of staged files",
+    });
+    steps = applyStep(steps, { type: "step_finished", kind: "stage", label: "git add -A", ok: true });
+    steps = applyStep(steps, {
+      type: "step_finished",
+      kind: "secret_scan_staged",
+      label: "Secret scan of staged files",
+      ok: false,
+    });
+    expect(steps.map((s) => s.state)).toEqual(["ok", "failed"]);
+    expect(applyStep(steps, { type: "info", message: "x" })).toBe(steps);
+  });
+});
+
+describe("scanner and findings", () => {
+  it("recognizes the docker-engine-down state", () => {
+    const base = { category: "code", tool: "semgrep", mode: "docker semgrep/semgrep:1.185.0" };
+    expect(
+      scannerState({ ...base, outcome: "skipped: docker engine not running -> start Docker Desktop" }),
+    ).toBe("engine_down");
+    expect(scannerState({ ...base, outcome: "skipped: install semgrep" })).toBe("skipped");
+    expect(scannerState({ ...base, outcome: "FAILED: boom" })).toBe("failed");
+    expect(scannerState({ ...base, outcome: "ok (0 findings)" })).toBe("ok");
+  });
+
+  it("formats locations and only opens project-relative files", () => {
+    const f: Finding = {
+      scanner: "builtin",
+      category: "secret",
+      severity: "critical",
+      rule: "github-token",
+      title: "GitHub token",
+      file: "creds.py",
+      line: 1,
+      package: null,
+      fix: null,
+    };
+    expect(location(f)).toBe("creds.py:1");
+    expect(openable(f)).toBe(true);
+    expect(openable({ ...f, file: "C:\\x\\creds.py" })).toBe(false);
+    expect(openable({ ...f, file: null })).toBe(false);
+    expect(atOrAbove("critical", "high")).toBe(true);
+    expect(atOrAbove("medium", "high")).toBe(false);
+  });
+});
+
+describe("misc", () => {
+  it("flags dangerous confirmations", () => {
+    expect(confirmIsDangerous("commit_and_push")).toBe(false);
+    expect(confirmIsDangerous("public_repository")).toBe(true);
+    expect(confirmIsDangerous({ deploy: "production" })).toBe(true);
+  });
+
+  it("groups projects Private, Public, registered", () => {
+    const row = (group: string, name: string) => ({
+      label: `${group}/${name}`,
+      group,
+      name,
+      path: `/p/${name}`,
+      kind: null,
+      kind_label: "Unknown",
+    });
+    const groups = groupProjects([row("registered", "z"), row("Public", "b"), row("Private", "c"), row("Private", "a")]);
+    expect(groups.map(([g]) => g)).toEqual(["Private", "Public", "registered"]);
+    expect(groups[0][1].map((r) => r.name)).toEqual(["a", "c"]);
+  });
+
+  it("formats relative times", () => {
+    const now = Date.parse("2026-11-18T08:10:00Z");
+    expect(relativeTime("2026-11-18T08:09:30Z", now)).toBe("30s ago");
+    expect(relativeTime("2026-11-18T07:10:00Z", now)).toBe("1h ago");
+  });
+
+  it("limits concurrency", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const seen: number[] = [];
+    await mapLimit([1, 2, 3, 4, 5], 2, async (n) => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      seen.push(n);
+      inFlight--;
+    });
+    expect(peak).toBe(2);
+    expect(seen.sort()).toEqual([1, 2, 3, 4, 5]);
+  });
+});
+
+const report = (over: Partial<HealthReport> = {}): HealthReport => ({
+  path: "/p",
+  name: "p",
+  technology: "node",
+  technology_label: "Next.js (Node.js / web)",
+  framework: "Next.js",
+  package_manager: "npm",
+  lockfile: "package-lock.json",
+  scripts: [],
+  workflows: [],
+  dockerfile: false,
+  compose: [],
+  git: {
+    is_repo: true,
+    nested: false,
+    has_commits: true,
+    branch: "main",
+    default_branch: "main",
+    origin: "https://github.com/o/r.git",
+    github_repo: "o/r",
+    dirty: [],
+    ahead: 0,
+    behind: 0,
+  },
+  monorepo: [],
+  has_gitpilot_config: false,
+  secret_findings: [],
+  checks: [
+    { id: "technology", level: "ok", title: "Technology", detail: null },
+    { id: "monorepo", level: "warn", title: "Monorepo", detail: null },
+  ],
+  gitignore_suggestions: [],
+  blocking: false,
+  route: "pull_request",
+  ...over,
+});
+
+const pr = (over: Partial<PrInfo> = {}): PrInfo => ({
+  repository: "o/r",
+  number: 7,
+  url: "https://github.com/o/r/pull/7",
+  state: "OPEN",
+  title: "Add GitPilot CI/CD",
+  head: "gitpilot/setup",
+  base: "main",
+  mergeable: "MERGEABLE",
+  checks: [],
+  checks_state: "success",
+  ...over,
+});
+
+describe("new project wizard", () => {
+  it("validates names like the engine", () => {
+    expect(projectNameError("gitpilot-new-demo")).toBeNull();
+    expect(projectNameError("")).toMatch(/Enter/);
+    expect(projectNameError("-rf")).not.toBeNull();
+    expect(projectNameError("a b")).not.toBeNull();
+    expect(projectNameError("x.git")).not.toBeNull();
+    expect(projectNameError("a".repeat(101))).not.toBeNull();
+  });
+  it("has titles for the new steps", () => {
+    expect(STEP_TITLES.generator).toBe("Run project generator");
+    expect(STEP_TITLES.pull_request).toBe("Open pull request");
+  });
+});
+
+describe("import wizard", () => {
+  it("apply is disabled by any ✗", () => {
+    expect(canApply(report())).toBe(true);
+    const env = report({
+      blocking: true,
+      checks: [{ id: "tracked_env", level: "fail", title: "1 tracked .env file(s): .env", detail: null }],
+    });
+    expect(canApply(env)).toBe(false);
+    expect(canApply(null)).toBe(false);
+    expect(countLevels(report().checks)).toEqual({ ok: 1, warn: 1, fail: 0 });
+  });
+  it("defaults to side-by-side unless gitpilot.yml is someone else's", () => {
+    expect(defaultMode(report())).toBe("side-by-side");
+    expect(defaultMode(report({ workflows: [{ path: ".github/workflows/gitpilot.yml", managed: false }] }))).toBe("keep");
+  });
+  it("merge only for the open setup PR with green checks", () => {
+    expect(canMerge(pr())).toBe(true);
+    expect(canMerge(pr({ checks_state: "pending" }))).toBe(false);
+    expect(canMerge(pr({ checks_state: "none" }))).toBe(false);
+    expect(canMerge(pr({ checks_state: "failure" }))).toBe(false);
+    expect(canMerge(pr({ head: "feature/x" }))).toBe(false);
+    expect(canMerge(pr({ state: "MERGED" }))).toBe(false);
+    expect(canMerge(pr({ mergeable: "CONFLICTING" }))).toBe(false);
+    expect(canMerge(null)).toBe(false);
+  });
+  it("PR badge and polling", () => {
+    expect(checksBadge("success").tone).toBe("ok");
+    expect(checksBadge("pending").tone).toBe("running");
+    expect(checksBadge("success", "MERGED").text).toBe("merged");
+    expect(prPollDelay(pr({ checks_state: "pending" }))).toBe(FAST_POLL_MS * 2);
+    expect(prPollDelay(pr({ checks_state: "success" }))).toBe(SLOW_POLL_MS);
+    expect(prPollDelay(pr({ state: "MERGED" }))).toBeNull();
+  });
+  it("merge confirmation is styled as dangerous", () => {
+    expect(confirmIsDangerous("merge_pr")).toBe(true);
+    expect(isWorkflowScopeMissing(["workflow"])).toBe(true);
+    expect(isWorkflowScopeMissing([])).toBe(false);
+  });
+});

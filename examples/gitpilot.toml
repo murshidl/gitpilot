@@ -1,0 +1,35 @@
+# Per-project configuration template. GitPilot will generate one for you.
+schema_version = 1
+name = "my-app"
+kind = "rust"             # rust | node | python | go | dotnet | static | docker
+default_branch = "main"
+
+[security]                # every value below is the default; delete what you don't change
+enabled = true            # add the parallel security job to the workflow
+secrets = true            # built-in patterns + gitleaks (full Git history)
+sast = true               # Semgrep static analysis of source code
+dependencies = true       # Trivy: known CVEs in lockfiles
+iac = true                # Trivy: Dockerfile / compose / IaC misconfigurations
+container = true          # Trivy: scan the built image before pushing to GHCR
+schedule = true           # weekly re-scan for newly published CVEs
+fail_on = "high"          # info | low | medium | high | critical
+semgrep_rules = ["p/default"]
+ignore = []               # e.g. ["tests/fixtures/**", "*.min.js"]
+
+[security.images]         # pin by digest for maximum assurance: "aquasec/trivy@sha256:..."
+gitleaks = "zricethezav/gitleaks:v8.30.1"
+semgrep = "semgrep/semgrep:1.185.0"
+trivy = "aquasec/trivy:0.69.3"
+
+[deploy]
+enabled = false           # explicitly opt in to Docker/GHCR CD
+
+[deploy.staging]
+runner_label = "gitpilot-staging"
+compose_file = "/opt/gitpilot/staging/compose.yml"
+health_url = "http://127.0.0.1:3000/health"
+
+[deploy.production]
+runner_label = "gitpilot-production"
+compose_file = "/opt/gitpilot/production/compose.yml"
+health_url = "http://127.0.0.1:3000/health"

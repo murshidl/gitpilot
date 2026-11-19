@@ -1,0 +1,126 @@
+// Typed wrappers around the app's Tauri commands and events.
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type {
+  AppInfo,
+  CiMode,
+  HealthReport,
+  ImportOutcome,
+  ManagedResult,
+  NewProjectResult,
+  PrInfo,
+  Proposal,
+  TemplateId,
+  TemplateInfo,
+  ValidateReport,
+  Visibility,
+  AuthStatus,
+  CommandError,
+  EngineEvent,
+  ProjectDetail,
+  ProjectRow,
+  PushOutcome,
+  RunSummary,
+  ScanReport,
+  SyncOutcome,
+  ToolsReport,
+} from "./types";
+
+export const EVENT_CHANNEL = "gitpilot://event";
+export const CONFIRM_CHANNEL = "gitpilot://confirm";
+export const CONFIRM_CLOSED_CHANNEL = "gitpilot://confirm-closed";
+export const AUTH_CHANNEL = "gitpilot://auth";
+
+export function newOpId(): string {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) return crypto.randomUUID();
+  return Array.from({ length: 4 }, () => Math.random().toString(16).slice(2, 10)).join("-");
+}
+
+export function asCommandError(e: unknown): CommandError {
+  if (e && typeof e === "object" && "kind" in e && "message" in e) return e as CommandError;
+  return { kind: "error", message: String(e) };
+}
+
+export type OnEvent = (event: EngineEvent) => void;
+
+/** Run a long engine operation `opId`; `onEvent` receives its progress events. */
+export async function runOp<T>(
+  command: string,
+  args: Record<string, unknown>,
+  onEvent: OnEvent,
+  opId: string = newOpId(),
+): Promise<T> {
+  const unlisten: UnlistenFn = await listen<{ opId: string; event: EngineEvent }>(
+    EVENT_CHANNEL,
+    (message) => {
+      if (message.payload.opId === opId) onEvent(message.payload.event);
+    },
+  );
+  try {
+    return await invoke<T>(command, { ...args, opId });
+  } catch (e) {
+    throw asCommandError(e);
+  } finally {
+    // Late events of this op are dropped after a short grace period.
+    setTimeout(unlisten, 500);
+  }
+}
+
+async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await invoke<T>(command, args);
+  } catch (e) {
+    throw asCommandError(e);
+  }
+}
+
+export const api = {
+  appInfo: () => call<AppInfo>("app_info"),
+  authStatus: () => call<AuthStatus>("auth_status"),
+  projects: () => call<ProjectRow[]>("projects_list"),
+  addProject: (path: string) => call<ProjectRow>("project_add", { path }),
+  detail: (path: string) => call<ProjectDetail>("project_detail", { path }),
+  ci: (path: string) => call<RunSummary | null>("project_ci", { path }),
+  runs: (path: string, limit = 15) => call<RunSummary[]>("runs_list", { path, limit }),
+  scanTools: (path: string) => call<ToolsReport>("scan_tools", { path }),
+  openEditor: (path: string, file?: string | null, line?: number | null) =>
+    call<void>("open_editor", { path, file: file ?? null, line: line ?? null }),
+  openFolder: (path: string) => call<void>("open_folder", { path }),
+  openUrl: (url: string) => call<void>("open_url", { url }),
+  answer: (id: number, accepted: boolean) => call<boolean>("confirm_answer", { id, accepted }),
+  cancel: (opId: string) => call<boolean>("cancel_op", { opId }),
+
+  login: (on: OnEvent, opId?: string) => runOp<string>("auth_login", {}, on, opId),
+  switchUser: (user: string, on: OnEvent, opId?: string) =>
+    runOp<string>("auth_switch", { user }, on, opId),
+  logout: (user: string, on: OnEvent, opId?: string) =>
+    runOp<void>("auth_logout", { user }, on, opId),
+  push: (path: string, message: string, on: OnEvent, opId?: string) =>
+    runOp<PushOutcome>("push", { path, message }, on, opId),
+  sync: (path: string, on: OnEvent, opId?: string) =>
+    runOp<SyncOutcome>("sync", { path }, on, opId),
+  scan: (path: string, on: OnEvent, opId?: string) =>
+    runOp<ScanReport>("scan", { path }, on, opId),
+
+  // Phase 4
+  refreshScopes: (on: OnEvent, opId?: string) => runOp<string>("auth_refresh", {}, on, opId),
+  templates: () => call<TemplateInfo[]>("templates_list"),
+  newProject: (
+    args: { name: string; template: TemplateId; visibility: Visibility; publish: boolean },
+    on: OnEvent,
+    opId?: string,
+  ) => runOp<NewProjectResult>("project_new", args, on, opId),
+  cloneProject: (repo: string, on: OnEvent, opId?: string) =>
+    runOp<ProjectRow>("project_clone", { repo }, on, opId),
+  analyze: (path: string) => call<HealthReport>("import_analyze", { path }),
+  preview: (path: string, mode: CiMode) => call<Proposal>("import_preview", { path, mode }),
+  applyImport: (path: string, mode: CiMode, on: OnEvent, opId?: string) =>
+    runOp<ImportOutcome>("import_apply", { path, mode }, on, opId),
+  prStatus: (path: string, number: number | null) => call<PrInfo | null>("pr_status", { path, number }),
+  mergePr: (path: string, number: number, on: OnEvent, opId?: string) =>
+    runOp<PrInfo>("pr_merge", { path, number }, on, opId),
+  pipelineState: (path: string) => call<ValidateReport | null>("pipeline_state", { path }),
+  resync: (path: string, on: OnEvent, opId?: string) =>
+    runOp<ManagedResult>("pipeline_resync", { path }, on, opId),
+  eject: (path: string) => call<ManagedResult>("pipeline_eject", { path }),
+};

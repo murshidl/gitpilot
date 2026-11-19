@@ -1,0 +1,32 @@
+[package]
+name = "gitpilot-app"
+description = "GitPilot desktop app (Tauri 2 shell around gitpilot-core)"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "gitpilot_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "gitpilot-app"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.7.5", features = [] }
+
+[dependencies]
+gitpilot-core.workspace = true
+anyhow.workspace = true
+dunce.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2.12.6", features = [] }
+tauri-plugin-dialog = "2.8.4"
+
+[dev-dependencies]
+tempfile.workspace = true

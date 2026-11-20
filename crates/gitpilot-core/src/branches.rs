@@ -17,7 +17,7 @@ use serde::Serialize;
 
 use crate::import::{self, ChecksState, PrInfo};
 use crate::ui::{ChildPurpose, ConfirmKind, Event, StepKind, Ui, UiExt};
-use crate::{auth, config, git, github, process, util};
+use crate::{auth, config, git, github, process, scan, util};
 
 /// The long-lived integration branch GitPilot sets up.
 pub const DEVELOP: &str = "develop";
@@ -111,6 +111,9 @@ pub struct BranchInfo {
     pub behind: u32,
     pub last_commit: String,
     pub protected: bool,
+    /// Was pushed (has an upstream) but GitHub's copy is gone: usually merged and
+    /// deleted there (squash merge). Offer "Delete local copy" instead of "not pushed".
+    pub gone: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -154,6 +157,7 @@ pub fn list(path: &Path) -> Result<BranchList> {
             names.push(n.to_owned());
         }
     }
+    let gone = gone_branches(&path);
     let mut branches: Vec<BranchInfo> = names
         .into_iter()
         .map(|name| {
@@ -190,6 +194,7 @@ pub fn list(path: &Path) -> Result<BranchList> {
             BranchInfo {
                 current: current.as_deref() == Some(name.as_str()),
                 protected: is_protected(&name, &default),
+                gone: local && !remote && gone.contains(&name),
                 name,
                 local,
                 remote,
@@ -208,6 +213,26 @@ pub fn list(path: &Path) -> Result<BranchList> {
         branches,
         dirty: git::dirty_files(&path).unwrap_or_default(),
     })
+}
+
+/// Local branches whose upstream `origin/<x>` no longer exists (`[gone]`).
+fn gone_branches(path: &Path) -> Vec<String> {
+    git_out(
+        path,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)\t%(upstream:short)\t%(upstream:track)",
+            "refs/heads",
+        ],
+    )
+    .unwrap_or_default()
+    .lines()
+    .filter_map(|l| {
+        let mut p = l.split('\t');
+        let (name, upstream, track) = (p.next()?, p.next()?, p.next().unwrap_or(""));
+        (upstream.starts_with("origin/") && track.contains("gone")).then(|| name.to_owned())
+    })
+    .collect()
 }
 
 /// `git fetch --prune origin` (visible step).
@@ -446,19 +471,55 @@ pub fn list_prs(path: &Path) -> Result<Vec<PrInfo>> {
         .collect()
 }
 
-/// Open a pull request from the current branch into `base` (pushing the branch first).
-pub fn open_pr(ui: &dyn Ui, path: &Path, base: &str, title: Option<&str>) -> Result<PrInfo> {
+/// Open a pull request from `head` (default: the current branch) into `base`, pushing
+/// `head` first when it has commits that are not on GitHub yet.
+pub fn open_pr(
+    ui: &dyn Ui,
+    path: &Path,
+    base: &str,
+    title: Option<&str>,
+    head: Option<&str>,
+) -> Result<PrInfo> {
     let path = util::project_path(Some(path.to_path_buf()))?;
     valid_branch_name(base)?;
-    let head = git::current_branch(&path)?;
+    let current = git::current_branch(&path).ok();
+    let head = match head.map(str::trim).filter(|h| !h.is_empty()) {
+        Some(h) => {
+            valid_branch_name(h)?;
+            h.to_owned()
+        }
+        None => current
+            .clone()
+            .context("Detached HEAD: choose the branch to merge (From).")?,
+    };
     if head == base {
-        bail!("You are on {base}: switch to the branch you want to merge into {base}.");
+        bail!("From and Into are both {base}: choose the branch you want to merge into {base}.");
     }
     let repo = repo(&path)?;
-    if !git::dirty_files(&path)?.is_empty() {
-        bail!("Uncommitted changes: Push them first (they would not be part of the pull request).");
+    if current.as_deref() == Some(head.as_str()) {
+        if !git::dirty_files(&path)?.is_empty() {
+            bail!(
+                "Uncommitted changes: Push them first (they would not be part of the pull request)."
+            );
+        }
+        push_branch(ui, &path)?;
+    } else if local_exists(&path, &head) {
+        let pushed_already = remote_exists(&path, &head)
+            && git_ok(
+                &path,
+                &[
+                    "merge-base",
+                    "--is-ancestor",
+                    &format!("refs/heads/{head}"),
+                    &format!("refs/remotes/origin/{head}"),
+                ],
+            );
+        if !pushed_already {
+            git::push_named_branch(ui, &path, &head, base)?;
+        }
+    } else if !remote_exists(&path, &head) {
+        bail!("No branch {head} here or on GitHub (Fetch first?)");
     }
-    push_branch(ui, &path)?;
     let default_title = if head == DEVELOP {
         format!("Release: {DEVELOP} → {base}")
     } else {
@@ -664,4 +725,534 @@ mod tests {
         assert!(is_protected("main", "main") && is_protected("develop", "main"));
         assert!(!is_protected("feature/x", "main"));
     }
+}
+
+// ------------------------------------------------------------------ update from a base branch
+
+/// How a base branch is brought into the current branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
+pub enum UpdateMode {
+    /// Merge commit (default; never rewrites history).
+    Merge,
+    /// Replay this branch's commits on top of the base (opt-in; feature branches only).
+    Rebase,
+}
+
+/// A merge or rebase that stopped (conflicts) and waits for Continue / Abort.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct InProgress {
+    pub kind: UpdateMode,
+    /// Files with unresolved conflicts (`git diff --diff-filter=U`).
+    pub conflicted: Vec<String>,
+    /// Branch being updated (rebase: the branch name from the rebase state).
+    pub branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateState {
+    UpToDate,
+    Updated,
+    /// Stopped with conflicts: resolve them, then Continue (or Abort).
+    Conflicts,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdateOutcome {
+    pub state: UpdateState,
+    pub mode: UpdateMode,
+    pub branch: String,
+    pub base: String,
+    /// Commits of the base branch that were not in this branch.
+    pub incoming: u32,
+    pub conflicted: Vec<String>,
+    /// Rebased a branch that is already on GitHub: it can only be pushed with
+    /// force-with-lease (offered separately, feature branches you own only).
+    pub needs_force_push: bool,
+}
+
+/// Can the current branch be rebased?
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct RebaseCheck {
+    pub allowed: bool,
+    /// The branch is on GitHub (a rebase then needs a force-with-lease push).
+    pub pushed: bool,
+    pub reason: Option<String>,
+}
+
+fn git_path(path: &Path, name: &str) -> std::path::PathBuf {
+    let p = git_out(path, &["rev-parse", "--git-path", name]).unwrap_or_default();
+    let p = std::path::PathBuf::from(p);
+    if p.is_absolute() { p } else { path.join(p) }
+}
+
+/// Unresolved conflict files.
+pub fn conflicted_files(path: &Path) -> Vec<String> {
+    process::output(
+        "git",
+        &["diff", "--name-only", "--diff-filter=U", "-z"],
+        Some(path),
+    )
+    .map(|o| {
+        o.stdout
+            .split(|b| *b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// A merge or rebase waiting to be continued or aborted, if any.
+pub fn in_progress(path: &Path) -> Option<InProgress> {
+    let rebase_dir = ["rebase-merge", "rebase-apply"]
+        .into_iter()
+        .map(|d| git_path(path, d))
+        .find(|d| d.is_dir());
+    let kind = if let Some(dir) = &rebase_dir {
+        let branch = std::fs::read_to_string(dir.join("head-name"))
+            .ok()
+            .map(|h| h.trim().trim_start_matches("refs/heads/").to_owned());
+        return Some(InProgress {
+            kind: UpdateMode::Rebase,
+            conflicted: conflicted_files(path),
+            branch,
+        });
+    } else if git_path(path, "MERGE_HEAD").is_file() {
+        UpdateMode::Merge
+    } else {
+        return None;
+    };
+    Some(InProgress {
+        kind,
+        conflicted: conflicted_files(path),
+        branch: git::current_branch(path).ok(),
+    })
+}
+
+/// The commit author email git would use here (config or GIT_AUTHOR_EMAIL).
+fn user_email(path: &Path) -> String {
+    let ident = git_out(path, &["var", "GIT_AUTHOR_IDENT"]).unwrap_or_default();
+    ident
+        .split_once('<')
+        .and_then(|(_, rest)| rest.split_once('>'))
+        .map(|(email, _)| email.trim().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+/// Rebase only feature branches: never main/develop/the default branch; a branch that
+/// is already on GitHub only when every commit on it (beyond the base) is yours.
+pub fn rebase_check(path: &Path, branch: &str, base: &str) -> RebaseCheck {
+    let default = default_branch(path);
+    if is_protected(branch, &default) {
+        return RebaseCheck {
+            allowed: false,
+            pushed: remote_exists(path, branch),
+            reason: Some(format!(
+                "{branch} is shared: GitPilot only merges into it (rebase would rewrite its history)."
+            )),
+        };
+    }
+    if !remote_exists(path, branch) {
+        return RebaseCheck {
+            allowed: true,
+            pushed: false,
+            reason: None,
+        };
+    }
+    let me = user_email(path);
+    let base_ref = if remote_exists(path, base) {
+        format!("refs/remotes/origin/{base}")
+    } else {
+        format!("refs/heads/{base}")
+    };
+    let authors = git_out(
+        path,
+        &[
+            "log",
+            "--format=%ae",
+            &format!("{base_ref}..refs/remotes/origin/{branch}"),
+        ],
+    )
+    .unwrap_or_default();
+    let others: Vec<String> = authors
+        .lines()
+        .map(|a| a.trim().to_ascii_lowercase())
+        .filter(|a| !a.is_empty() && *a != me)
+        .collect();
+    if me.is_empty() || !others.is_empty() {
+        return RebaseCheck {
+            allowed: false,
+            pushed: true,
+            reason: Some(format!(
+                "{branch} is on GitHub with commits by someone else{}: merge instead (no force-push).",
+                others
+                    .first()
+                    .map(|o| format!(" ({o})"))
+                    .unwrap_or_default()
+            )),
+        };
+    }
+    RebaseCheck {
+        allowed: true,
+        pushed: true,
+        reason: None,
+    }
+}
+
+fn base_ref(path: &Path, base: &str) -> Result<String> {
+    if remote_exists(path, base) {
+        Ok(format!("refs/remotes/origin/{base}"))
+    } else if local_exists(path, base) {
+        Ok(format!("refs/heads/{base}"))
+    } else {
+        bail!("Base branch {base} not found here or on GitHub (Fetch first?)")
+    }
+}
+
+fn count(path: &Path, range: &str) -> u32 {
+    git_out(path, &["rev-list", "--count", range])
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
+}
+
+fn needs_force_push(path: &Path, branch: &str) -> bool {
+    remote_exists(path, branch)
+        && !git_ok(
+            path,
+            &[
+                "merge-base",
+                "--is-ancestor",
+                &format!("refs/remotes/origin/{branch}"),
+                "HEAD",
+            ],
+        )
+}
+
+/// Bring `base` (GitHub's copy when there is one) into the current branch. Merge by
+/// default; rebase only when [`rebase_check`] allows it. Conflicts stop the operation
+/// with [`UpdateState::Conflicts`]: resolve, then [`continue_update`] or
+/// [`abort_update`]. Nothing is pushed here.
+pub fn update_from(
+    ui: &dyn Ui,
+    path: &Path,
+    base: &str,
+    mode: UpdateMode,
+) -> Result<UpdateOutcome> {
+    let path = util::project_path(Some(path.to_path_buf()))?;
+    git::require_repo(&path)?;
+    valid_branch_name(base)?;
+    if let Some(op) = in_progress(&path) {
+        bail!(
+            "A {} is still in progress{}: Continue or Abort it first.",
+            if op.kind == UpdateMode::Merge {
+                "merge"
+            } else {
+                "rebase"
+            },
+            if op.conflicted.is_empty() {
+                String::new()
+            } else {
+                format!(" ({} conflicted file(s))", op.conflicted.len())
+            }
+        );
+    }
+    let branch = git::current_branch(&path)?;
+    if branch == base {
+        bail!("You are on {base}: switch to the branch you want to update from {base}.");
+    }
+    if !git::dirty_files(&path)?.is_empty() {
+        bail!("Uncommitted changes: Push (or stash) them first, then update.");
+    }
+    if git::origin(&path)?.is_some() {
+        fetch(ui, &path)?;
+    }
+    let base_ref = base_ref(&path, base)?;
+    let incoming = count(&path, &format!("HEAD..{base_ref}"));
+    let mut outcome = UpdateOutcome {
+        state: UpdateState::UpToDate,
+        mode,
+        branch: branch.clone(),
+        base: base.to_owned(),
+        incoming,
+        conflicted: vec![],
+        needs_force_push: false,
+    };
+    if incoming == 0 {
+        ui.info(format!("{branch} already contains everything from {base}."));
+        return Ok(outcome);
+    }
+    let shown = base_ref
+        .trim_start_matches("refs/remotes/")
+        .trim_start_matches("refs/heads/")
+        .to_owned();
+    let (label, args): (String, Vec<&str>) = match mode {
+        UpdateMode::Merge => (
+            format!("git merge {shown}"),
+            vec!["merge", "--no-edit", &base_ref],
+        ),
+        UpdateMode::Rebase => {
+            let check = rebase_check(&path, &branch, base);
+            if !check.allowed {
+                bail!(
+                    check
+                        .reason
+                        .unwrap_or_else(|| "Rebase not allowed here".into())
+                );
+            }
+            (
+                format!("git rebase {shown}"),
+                vec!["-c", "core.editor=:", "rebase", &base_ref],
+            )
+        }
+    };
+    ui.step_started(StepKind::Update, &label);
+    let result = git_visible(ui, &path, &args);
+    ui.step_finished(StepKind::Update, &label, result.is_ok());
+    if let Err(error) = result {
+        return match in_progress(&path) {
+            Some(op) if !op.conflicted.is_empty() => {
+                outcome.state = UpdateState::Conflicts;
+                outcome.conflicted = op.conflicted;
+                Ok(outcome)
+            }
+            _ => Err(error),
+        };
+    }
+    outcome.state = UpdateState::Updated;
+    outcome.needs_force_push = mode == UpdateMode::Rebase && needs_force_push(&path, &branch);
+    Ok(outcome)
+}
+
+/// Lines that are still conflict markers.
+pub fn has_conflict_markers(text: &str) -> bool {
+    text.lines().any(|l| {
+        l.starts_with("<<<<<<< ")
+            || l.starts_with(">>>>>>> ")
+            || l == "======="
+            || l == "<<<<<<<"
+            || l == ">>>>>>>"
+    })
+}
+
+/// After resolving the conflicts (files saved without conflict markers): stage them,
+/// run the staged secret gate, then `git commit --no-edit` (merge) or
+/// `git rebase --continue` (which may stop again at the next conflicting commit).
+pub fn continue_update(ui: &dyn Ui, path: &Path) -> Result<UpdateOutcome> {
+    let path = util::project_path(Some(path.to_path_buf()))?;
+    let op = in_progress(&path).context("No merge or rebase in progress.")?;
+    let branch = op.branch.clone().unwrap_or_default();
+    let mut remaining = Vec::new();
+    for f in &op.conflicted {
+        let text = std::fs::read(path.join(f)).unwrap_or_default();
+        if has_conflict_markers(&String::from_utf8_lossy(&text)) {
+            remaining.push(f.clone());
+        }
+    }
+    if !remaining.is_empty() {
+        bail!(
+            "Still conflict markers (<<<<<<< ======= >>>>>>>) in: {}. Resolve them in VS Code, save, then Continue.",
+            remaining.join(", ")
+        );
+    }
+    if !op.conflicted.is_empty() {
+        let mut args = vec!["add", "--"];
+        args.extend(op.conflicted.iter().map(String::as_str));
+        process::capture("git", &args, Some(&path))?;
+    }
+    scan::gate_staged(ui, &path)?;
+    let (label, args): (&str, Vec<&str>) = match op.kind {
+        UpdateMode::Merge => (
+            "git commit --no-edit (merge)",
+            vec!["-c", "core.editor=:", "commit", "--no-edit"],
+        ),
+        UpdateMode::Rebase => (
+            "git rebase --continue",
+            vec!["-c", "core.editor=:", "rebase", "--continue"],
+        ),
+    };
+    ui.step_started(StepKind::Update, label);
+    let result = git_visible(ui, &path, &args);
+    ui.step_finished(StepKind::Update, label, result.is_ok());
+    let mut outcome = UpdateOutcome {
+        state: UpdateState::Updated,
+        mode: op.kind,
+        branch: branch.clone(),
+        base: String::new(),
+        incoming: 0,
+        conflicted: vec![],
+        needs_force_push: false,
+    };
+    if let Err(error) = result {
+        return match in_progress(&path) {
+            Some(next) if !next.conflicted.is_empty() => {
+                outcome.state = UpdateState::Conflicts;
+                outcome.conflicted = next.conflicted;
+                Ok(outcome)
+            }
+            _ => Err(error),
+        };
+    }
+    if let Some(next) = in_progress(&path) {
+        // Rebase continued and stopped at the next commit.
+        outcome.state = UpdateState::Conflicts;
+        outcome.conflicted = next.conflicted;
+        return Ok(outcome);
+    }
+    let branch = git::current_branch(&path).unwrap_or(branch);
+    outcome.needs_force_push = op.kind == UpdateMode::Rebase && needs_force_push(&path, &branch);
+    outcome.branch = branch;
+    Ok(outcome)
+}
+
+/// `git merge --abort` / `git rebase --abort`: the branch is back where it was.
+pub fn abort_update(ui: &dyn Ui, path: &Path) -> Result<UpdateMode> {
+    let path = util::project_path(Some(path.to_path_buf()))?;
+    let op = in_progress(&path).context("No merge or rebase in progress.")?;
+    let (label, args): (&str, [&str; 2]) = match op.kind {
+        UpdateMode::Merge => ("git merge --abort", ["merge", "--abort"]),
+        UpdateMode::Rebase => ("git rebase --abort", ["rebase", "--abort"]),
+    };
+    ui.step_started(StepKind::Update, label);
+    let result = git_visible(ui, &path, &args);
+    ui.step_finished(StepKind::Update, label, result.is_ok());
+    result?;
+    Ok(op.kind)
+}
+
+/// Push a rebased feature branch with `--force-with-lease` (expects GitHub's copy to be
+/// exactly what was last fetched). Never main/develop/default, never a branch with
+/// other people's commits; always asks; history secret gate first.
+pub fn force_push_rebased(ui: &dyn Ui, path: &Path) -> Result<git::Pushed> {
+    let path = util::project_path(Some(path.to_path_buf()))?;
+    let branch = git::current_branch(&path)?;
+    let default = default_branch(&path);
+    let base = if remote_exists(&path, DEVELOP) && branch != DEVELOP {
+        DEVELOP.to_owned()
+    } else {
+        default.clone()
+    };
+    let check = rebase_check(&path, &branch, &base);
+    if !check.allowed {
+        bail!(
+            check
+                .reason
+                .unwrap_or_else(|| "Force-push not allowed".into())
+        );
+    }
+    if !needs_force_push(&path, &branch) {
+        bail!("{branch} does not need a force-push: use Push branch.");
+    }
+    let expected = git_out(
+        &path,
+        &["rev-parse", &format!("refs/remotes/origin/{branch}")],
+    )?;
+    util::ask(
+        ui,
+        ConfirmKind::ForcePush,
+        &format!(
+            "Force-push {branch} (--force-with-lease)? GitHub's copy of {branch} is replaced by your rebased commits. Only your own commits are on it; main and develop are never force-pushed."
+        ),
+        false,
+    )?;
+    let range = format!("refs/remotes/origin/{base}..HEAD");
+    let history_scanned = crate::scan::gate_history(ui, &path, Some(&range))?;
+    let lease = format!("--force-with-lease=refs/heads/{branch}:{expected}");
+    let label = format!("git push --force-with-lease origin {branch}");
+    ui.step_started(StepKind::Push, &label);
+    let r = git_visible(ui, &path, &["push", &lease, "origin", &branch]);
+    ui.step_finished(StepKind::Push, &label, r.is_ok());
+    r?;
+    Ok(git::Pushed {
+        branch,
+        history_scanned,
+    })
+}
+
+// ------------------------------------------------------------------ delete a local copy
+
+/// Is the local branch's work on GitHub? Its tip is in a remote branch, or it is the head
+/// of a merged pull request (squash merges leave no common commit).
+fn work_is_on_github(path: &Path, name: &str) -> Result<bool> {
+    let tip = git_out(path, &["rev-parse", &format!("refs/heads/{name}")])?;
+    let contained = git_out(
+        path,
+        &[
+            "branch",
+            "-r",
+            "--contains",
+            &tip,
+            "--format=%(refname:short)",
+        ],
+    )
+    .unwrap_or_default();
+    if contained.lines().any(|l| l.starts_with("origin/")) {
+        return Ok(true);
+    }
+    let Ok(repo) = repo(path) else {
+        return Ok(false);
+    };
+    let json = process::capture(
+        "gh",
+        &[
+            "pr",
+            "list",
+            "--repo",
+            &repo,
+            "--head",
+            name,
+            "--state",
+            "merged",
+            "--limit",
+            "10",
+            "--json",
+            "headRefOid",
+        ],
+        None,
+    )?;
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+    Ok(value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|p| p["headRefOid"].as_str() == Some(tip.as_str())))
+}
+
+/// Delete a local branch whose work is on GitHub (merged there / deleted remotely).
+/// Never the current, main, develop or default branch; always asks.
+pub fn delete_local(ui: &dyn Ui, path: &Path, name: &str) -> Result<()> {
+    let path = util::project_path(Some(path.to_path_buf()))?;
+    git::require_repo(&path)?;
+    valid_branch_name(name)?;
+    let default = default_branch(&path);
+    if is_protected(name, &default) {
+        bail!("{name} is never deleted by GitPilot.");
+    }
+    if git::current_branch(&path).ok().as_deref() == Some(name) {
+        bail!("You are on {name}: switch to another branch first.");
+    }
+    if !local_exists(&path, name) {
+        bail!("No local branch {name}");
+    }
+    if !work_is_on_github(&path, name)? {
+        bail!(
+            "{name} has commits that are not on GitHub (no merged pull request with this exact tip). Push it or open a pull request instead; GitPilot does not delete unmerged work."
+        );
+    }
+    util::ask(
+        ui,
+        ConfirmKind::DeleteBranch,
+        &format!(
+            "Delete the local copy of {name}? Its work is on GitHub (merged); nothing else changes."
+        ),
+        false,
+    )?;
+    let label = format!("git branch -D {name}");
+    ui.step_started(StepKind::Branch, &label);
+    let r = git_visible(ui, &path, &["branch", "-D", name]);
+    ui.step_finished(StepKind::Branch, &label, r.is_ok());
+    r
 }

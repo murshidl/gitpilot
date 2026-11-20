@@ -49,6 +49,12 @@ pub enum StepKind {
     Server,
     /// GitHub-side environment setup (environment, secrets, variables).
     Environment,
+    /// Merge or rebase of a base branch into the current branch (and continue / abort).
+    Update,
+    /// Docker Desktop: build, start, stop a project on this PC.
+    Docker,
+    /// `git rm --cached` + `.gitignore` rules (Stop tracking).
+    Untrack,
 }
 
 /// Where a secret-gate scan looked.
@@ -166,6 +172,14 @@ pub enum ConfirmKind {
     /// Trigger a deploy to a named environment (never skipped). Production-like names
     /// are shown in red by front ends.
     DeployEnvironment,
+    /// Stop tracking files (`git rm --cached` + `.gitignore`) and commit that.
+    StopTracking,
+    /// Delete a local branch copy (merged on GitHub / deleted remotely).
+    DeleteBranch,
+    /// `git push --force-with-lease` of a rebased feature branch (never main/develop).
+    ForcePush,
+    /// Build and run the project with Docker on this PC (runs its build scripts).
+    LocalDeploy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

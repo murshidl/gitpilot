@@ -187,7 +187,7 @@ fn feature_branch_pr_and_merge_policy() {
 
     // Dirty tree -> no PR.
     fs::write(p.path().join("index.html"), "<h1>changed</h1>").unwrap();
-    assert!(branches::open_pr(&ui, p.path(), "develop", None).is_err());
+    assert!(branches::open_pr(&ui, p.path(), "develop", None, None).is_err());
     git(p.path(), &["commit", "-q", "-am", "login page"]);
 
     fs::write(
@@ -195,7 +195,7 @@ fn feature_branch_pr_and_merge_policy() {
         pr_json(21, "feature/login", "develop", ""),
     )
     .unwrap();
-    let pr = branches::open_pr(&ui, p.path(), "develop", None).unwrap();
+    let pr = branches::open_pr(&ui, p.path(), "develop", None, None).unwrap();
     assert_eq!(pr.number, 21);
     assert!(calls(dir).contains("pr create --repo tester/app --base develop --head feature/login --title feature/login → develop"));
     // Pushed before the PR: the commit is on GitHub.
@@ -237,7 +237,7 @@ fn feature_branch_pr_and_merge_policy() {
         pr_json(22, "develop", "main", "SUCCESS"),
     )
     .unwrap();
-    let release = branches::open_pr(&RecordingUi::default(), p.path(), "main", None).unwrap();
+    let release = branches::open_pr(&RecordingUi::default(), p.path(), "main", None, None).unwrap();
     assert!(calls(dir).contains("--title Release: develop → main"));
     assert_eq!(release.number, 22);
     let out = branches::merge_pr(&RecordingUi::answering(true), p.path(), release.number).unwrap();
@@ -474,4 +474,32 @@ fn projects_without_a_database_get_an_empty_ci_section_and_unchanged_jobs() {
     let yaml = fs::read_to_string(d.join(".github/workflows/gitpilot.yml")).unwrap();
     assert!(!yaml.contains("services:") && !yaml.contains("    env:\n"));
     assert!(config::read_pipeline(d).unwrap().ci.unwrap().is_empty());
+}
+
+#[test]
+fn pr_from_a_branch_that_is_not_checked_out() {
+    let (_g, dir) = fake();
+    let (p, bare) = project();
+    branches::setup_develop(&RecordingUi::answering(true), p.path()).unwrap();
+    let ui = RecordingUi::answering(true);
+    branches::create(&ui, p.path(), "feature/side", Some("develop"), false).unwrap();
+    fs::write(p.path().join("side.txt"), "side").unwrap();
+    git(p.path(), &["add", "side.txt"]);
+    git(p.path(), &["commit", "-q", "-m", "side"]);
+    let tip = git(p.path(), &["rev-parse", "HEAD"]);
+    branches::switch(&ui, p.path(), "develop").unwrap();
+    // Uncommitted work on develop does not block a PR from another branch.
+    fs::write(p.path().join("scratch.txt"), "wip").unwrap();
+    fs::write(
+        dir.join("pr-21.json"),
+        pr_json(21, "feature/side", "develop", ""),
+    )
+    .unwrap();
+    let pr = branches::open_pr(&ui, p.path(), "develop", None, Some("feature/side")).unwrap();
+    assert_eq!(pr.head, "feature/side");
+    assert!(calls(dir).contains("--head feature/side"));
+    assert_eq!(git(bare.path(), &["rev-parse", "feature/side"]), tip);
+    assert_eq!(git(p.path(), &["branch", "--show-current"]), "develop");
+    assert!(branches::open_pr(&ui, p.path(), "develop", None, Some("develop")).is_err());
+    assert!(branches::open_pr(&ui, p.path(), "develop", None, Some("feature/none")).is_err());
 }

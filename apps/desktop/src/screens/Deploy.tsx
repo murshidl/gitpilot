@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 import { CancelButton, ErrorBox, Log, Steps, useOperation } from "../components";
 import { isProductionLike, labelNameError } from "../logic";
+import LocalDeploy from "./LocalDeploy";
 import type { CommandError, DeployDispatch, EnvironmentConfig, EnvironmentResult, ProjectRow, ServerEntry } from "../types";
 
 /** Project deploy environments: connect to a server, deploy, remove. */
@@ -89,6 +90,8 @@ export default function Deploy({
   return (
     <section>
       <h1>Deploy — {project.name}</h1>
+      <LocalDeploy project={project} active={active} />
+      <h2>Servers</h2>
       <ErrorBox error={error} />
       {envs.length === 0 ? (
         <p className="muted">No environments yet. Connect this project to a server below.</p>

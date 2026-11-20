@@ -96,11 +96,14 @@ export const STEP_TITLES: Record<StepKind, string> = {
   local_ci: "Local CI",
   scaffold: "Write project files",
   generator: "Run project generator",
-  branch: "Create setup branch",
+  branch: "Branch",
   pull_request: "Open pull request",
   merge: "Merge pull request",
   server: "Server (SSH)",
   environment: "GitHub environment",
+  update: "Update from base branch",
+  docker: "Docker (this PC)",
+  untrack: "Stop tracking",
 };
 
 export const ENGINE_DOWN_PREFIX = "skipped: docker engine not running";
@@ -135,7 +138,48 @@ export function openable(f: Finding): boolean {
 export function confirmIsDangerous(kind: ConfirmKind, prompt = ""): boolean {
   if (typeof kind === "object") return kind.deploy === "production";
   if (kind === "deploy_environment") return prompt.includes("PRODUCTION");
-  return kind === "public_repository" || kind === "merge_pr";
+  return kind === "public_repository" || kind === "merge_pr" || kind === "force_push";
+}
+
+/**
+ * git (and gh/docker) write progress and notes to stderr ("Switched to branch",
+ * "To https://github.com/…", "remote: …", CRLF warnings). Only lines that look like a
+ * real problem are shown red; the rest are plain output.
+ */
+export function stderrIsError(line: string): boolean {
+  const l = line.trim();
+  if (!l) return false;
+  if (/^(error|fatal|panic)\b/i.test(l)) return true;
+  if (/^! \[(rejected|remote rejected)\]/.test(l)) return true;
+  if (/^CONFLICT \(/.test(l)) return true;
+  if (/^(remote: )?error:/i.test(l)) return true;
+  if (/\b(permission denied|authentication failed|could not read|unable to access|not a git repository|denied|refusing to)\b/i.test(l))
+    return true;
+  if (/^failed to /i.test(l) || /\bfailed with exit\b/i.test(l)) return true;
+  return false;
+}
+
+/** Which branch a PR from `head` targets by default (feature -> develop, develop -> main). */
+export function prBaseFor(head: string | null, branches: { name: string; remote: boolean }[], defaultBranch: string, hasDevelop: boolean): string {
+  const preferred = defaultPrBase(head, defaultBranch, hasDevelop);
+  if (branches.some((b) => b.name === preferred && b.remote && b.name !== head)) return preferred;
+  return branches.find((b) => b.remote && b.name !== head)?.name ?? preferred;
+}
+
+/** Sync column of the branch table. */
+export function branchSyncText(b: { local: boolean; remote: boolean; ahead: number; behind: number; gone?: boolean }): string {
+  if (b.gone) return "merged on GitHub / deleted remotely";
+  if (b.local && !b.remote) return "not pushed";
+  const parts: string[] = [];
+  if (b.remote && b.ahead > 0) parts.push(`↑${b.ahead} to push`);
+  if (b.behind > 0) parts.push(`↓${b.behind} to pull`);
+  if (b.local && b.remote && b.ahead === 0 && b.behind === 0) parts.push("in sync");
+  return parts.join(" ");
+}
+
+/** Only these hosts can be opened from hints (the app command re-checks). */
+export function openableHint(url: string | null): boolean {
+  return !!url && /^https:\/\/(github\.com|docs\.github\.com|semgrep\.dev)\//.test(url);
 }
 
 export function relativeTime(iso: string, now: number = Date.now()): string {
@@ -204,7 +248,11 @@ export function countLevels(checks: Check[]): Record<Level, number> {
 
 /** Apply is possible only without ✗ items. */
 export function canApply(report: HealthReport | null): boolean {
-  return !!report && !report.blocking && !report.checks.some((c) => c.level === "fail");
+  return (
+    !!report &&
+    !report.blocking &&
+    !report.checks.some((c) => c.level === "fail" && !(c.id === "empty_repo" && report.route === "publish_into"))
+  );
 }
 
 /** Merge is offered only for GitPilot's open setup PR with green checks. */

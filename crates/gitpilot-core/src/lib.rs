@@ -8,6 +8,7 @@
 
 pub mod auth;
 pub mod branches;
+pub mod ci_failures;
 pub mod config;
 pub mod deploy;
 pub mod editor;
@@ -15,6 +16,7 @@ pub mod error;
 pub mod git;
 pub mod github;
 pub mod import;
+pub mod local_deploy;
 pub mod pipeline;
 pub mod process;
 pub mod project;
@@ -25,6 +27,7 @@ pub mod security;
 pub mod servers;
 pub mod types;
 pub mod ui;
+pub mod untrack;
 pub mod util;
 
 pub use error::{Cancelled, MissingScope, SecretsBlocked, SecurityGateFailed};

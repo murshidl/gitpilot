@@ -1,4 +1,4 @@
-# GitPilot Architecture (v0.5.0)
+# GitPilot Architecture (v0.5.1)
 
 ## Design principle
 
@@ -9,7 +9,7 @@ GitPilot is a **local Rust control plane**, not a 24/7 CI server. It handles aut
 Since v0.3.0 GitPilot is a Cargo workspace with one shared `Cargo.lock`. v0.4.0 adds the desktop app as a third member; `default-members` stays core + cli, so `cargo build`/`cargo install --path crates/gitpilot-cli` are CLI-only (`cargo test --workspace` also builds and tests the app crate):
 
 ```
-Cargo.toml                    workspace (version 0.5.0, shared dependency versions)
+Cargo.toml                    workspace (version 0.5.1, shared dependency versions)
 crates/
   gitpilot-core/              the engine (library) - all logic, no terminal I/O
     src/ui.rs                 Ui trait, Event, Confirmation, ChildCommand, RecordingUi
@@ -31,11 +31,15 @@ crates/
     src/branches.rs           branch list/new/switch/push, setup develop (+main protection), PR open/list/merge policy
     src/deploy.rs             deploy environments: env add/remove, GitHub environment + secrets, deploy jobs, deploy
     src/editor.rs             VS Code / Cursor detection, open project or file:line (--goto), open folder, open https URL
+    src/ci_failures.rs        failed job/step + --log-failed tail, file:line refs (runner paths stripped), hints (v0.5.1)
+    src/untrack.rs            Stop tracking: suggestions, plan (.gitignore diff), git rm --cached + gated commit (v0.5.1)
+    src/local_deploy.rs       Deploy to This PC: Dockerfile generator, compose outside the repo, health check (v0.5.1)
     templates/                bundled template files (*.tmpl; placeholders {{name}} {{crate_name}} {{npm_name}} {{py_name}})
     tests/ui_flows.rs         engine flows through RecordingUi against real git + bare remotes
     tests/create_import.rs    project new / import / PR / merge / scope flows with a fake gh on PATH (unix)
     tests/branch_flows.rs     develop setup, feature/release PRs + merge policy, remote-only branches, security-only pipeline (unix)
     tests/deploy_flows.rs     servers + environments with fake ssh/gh/ssh-keygen, deploy script vs fake docker/curl
+    tests/polish_flows.rs     v0.5.1: update/conflict/continue/abort, rebase + force-with-lease, stop tracking, gone branches, EOL-only, PR From, empty repo, dedupe, CI failures (unix)
   gitpilot-cli/               the `gitpilot` binary
     src/main.rs               Clap dispatch, error printing, exit code
     src/cli.rs                Clap definitions
@@ -188,3 +192,22 @@ App: Servers screen (add/test/remove) and a project Deploy screen; commands `ser
 **Security-only pipeline** — `ProjectKind::Other` is never auto-detected; import picks it when no technology is found (a Warn, not a blocker). The `ci` job prints "Nothing to build"; the `security` job runs as for any project.
 
 App: Branches & PRs screen; commands `project_remove`, `branches_list`, `branches_fetch`, `branch_create`, `branch_switch`, `branch_push`, `develop_setup`, `prs_list`, `pr_open`, `pr_merge_branch`. `project_ci` returns `CiState{on_github, has_workflow, run}` for the Projects CI column.
+
+## Polish (v0.5.1)
+
+- `branches::update_from` (merge default, rebase only per `rebase_check`), `in_progress` (MERGE_HEAD /
+  rebase-merge state), `continue_update` (refuses while conflict markers remain; stages the resolved
+  files, staged secret gate, `commit --no-edit` / `rebase --continue` with `core.editor=:`),
+  `abort_update`, `force_push_rebased` (`--force-with-lease=<ref>:<last fetched sha>`, confirm
+  `ForcePush`), `delete_local` (only when the tip is on GitHub or is a merged PR's head; confirm
+  `DeleteBranch`), `BranchInfo.gone` from `%(upstream:track)`.
+- `branches::open_pr(.., head)` pushes a non-current branch with `git::push_named_branch` (history gate,
+  fast-forward only).
+- `import`: `ApplyRoute::PublishInto` + `empty_repo` ✗ for an existing empty GitHub repository
+  (`git::publish_into_empty`), `line_endings` ⚠ via `git::eol_only_changes`, `build_output_tracked` ⚠.
+- `project`: registration de-duplicated by canonical path; `remove_from_list` hides workspace folders
+  (`hidden_projects` in config.toml) or unregisters; files are never touched.
+- New events/confirmations: StepKind `update`, `docker`, `untrack`; ConfirmKind `stop_tracking`,
+  `delete_branch`, `force_push` (red), `local_deploy`.
+- App: 17 new commands (capabilities grow only by their `allow-*`); `open_url` hosts github.com,
+  docs.github.com, semgrep.dev; git informational stderr is no longer shown red.

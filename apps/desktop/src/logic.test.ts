@@ -304,3 +304,73 @@ describe("branches + CI badge", () => {
     expect(canMergeAny(pr({ checks_state: "pending" }))).toBe(false);
   });
 });
+
+// ---------------------------------------------------------------- v0.5.1
+
+import { branchSyncText, openableHint, prBaseFor, stderrIsError, STEP_TITLES as TITLES, canApply as canApplyReport } from "./logic";
+
+describe("v0.5.1 logic", () => {
+  it("does not show git progress on stderr as errors", () => {
+    for (const info of [
+      "Switched to branch 'develop'",
+      "Your branch is up to date with 'origin/develop'.",
+      "To https://github.com/murshidl/demo.git",
+      "   954f387..e0c3669  feature/x -> feature/x",
+      "remote: Resolving deltas: 100% (2/2), done.",
+      "From https://github.com/murshidl/demo",
+      " * [new branch]      feature/x -> origin/feature/x",
+      "warning: in the working copy of 'a.txt', CRLF will be replaced by LF the next time Git touches it",
+      "branch 'feature/x' set up to track 'origin/feature/x'.",
+      "Enumerating objects: 5, done.",
+    ])
+      expect(stderrIsError(info), info).toBe(false);
+    for (const err of [
+      "error: Your local changes to the following files would be overwritten by checkout:",
+      "fatal: not a git repository (or any of the parent directories): .git",
+      " ! [rejected]        main -> main (fetch first)",
+      "CONFLICT (content): Merge conflict in src/app.ts",
+      "remote: error: GH013: Repository rule violations found",
+      "fatal: Authentication failed for 'https://github.com/x/y.git/'",
+    ])
+      expect(stderrIsError(err), err).toBe(true);
+  });
+
+  it("labels branch steps neutrally", () => {
+    expect(TITLES.branch).toBe("Branch");
+    expect(TITLES.update).toBeTruthy();
+  });
+
+  it("shows merged/deleted remote branches instead of 'not pushed'", () => {
+    expect(branchSyncText({ local: true, remote: false, ahead: 3, behind: 0, gone: true })).toBe("merged on GitHub / deleted remotely");
+    expect(branchSyncText({ local: true, remote: false, ahead: 3, behind: 0 })).toBe("not pushed");
+    expect(branchSyncText({ local: true, remote: true, ahead: 0, behind: 0 })).toBe("in sync");
+    expect(branchSyncText({ local: true, remote: true, ahead: 1, behind: 2 })).toBe("↑1 to push ↓2 to pull");
+  });
+
+  it("picks the PR target for the chosen From branch", () => {
+    const branches = [
+      { name: "main", remote: true },
+      { name: "develop", remote: true },
+      { name: "feature/a", remote: true },
+      { name: "feature/b", remote: false },
+    ];
+    expect(prBaseFor("feature/b", branches, "main", true)).toBe("develop");
+    expect(prBaseFor("develop", branches, "main", true)).toBe("main");
+    expect(prBaseFor("feature/a", branches, "main", false)).toBe("main");
+  });
+
+  it("opens only allowed hint hosts", () => {
+    expect(openableHint("https://semgrep.dev/r/x.y")).toBe(true);
+    expect(openableHint("https://github.com/advisories?query=CVE-1")).toBe(true);
+    expect(openableHint("https://docs.github.com/en/x")).toBe(true);
+    expect(openableHint("https://evil.example/x")).toBe(false);
+    expect(openableHint("http://github.com/x")).toBe(false);
+    expect(openableHint(null)).toBe(false);
+  });
+
+  it("allows applying into an empty GitHub repository despite its ✗ line", () => {
+    const base = { blocking: false, checks: [{ id: "empty_repo", level: "fail", title: "", detail: null }] };
+    expect(canApplyReport({ ...base, route: "publish_into" } as never)).toBe(true);
+    expect(canApplyReport({ ...base, route: "pull_request" } as never)).toBe(false);
+  });
+});

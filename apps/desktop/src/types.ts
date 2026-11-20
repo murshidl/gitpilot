@@ -54,7 +54,10 @@ export type StepKind =
   | "pull_request"
   | "merge"
   | "server"
-  | "environment";
+  | "environment"
+  | "update"
+  | "docker"
+  | "untrack";
 
 export type EngineEvent =
   | { type: "step_started"; kind: StepKind; label: string }
@@ -81,6 +84,10 @@ export type ConfirmKind =
   | "local_ci"
   | "merge_pr"
   | "deploy_environment"
+  | "stop_tracking"
+  | "delete_branch"
+  | "force_push"
+  | "local_deploy"
   | { deploy: "staging" | "production" };
 
 export interface ConfirmRequest {
@@ -159,6 +166,9 @@ export interface ProjectDetail {
   github_url: string | null;
   has_pipeline_config: boolean;
   note: string | null;
+  /** Changed files that differ only in CRLF/LF line endings. */
+  eol_only?: string[];
+  in_progress?: InProgress | null;
 }
 
 export interface RunSummary {
@@ -237,7 +247,7 @@ export interface Check {
 }
 
 export type CiMode = "keep" | "side-by-side" | "take-over";
-export type ApplyRoute = "pull_request" | "publish";
+export type ApplyRoute = "pull_request" | "publish" | "publish_into";
 
 export interface HealthReport {
   path: string;
@@ -262,12 +272,15 @@ export interface HealthReport {
     dirty: string[];
     ahead: number | null;
     behind: number | null;
+    remote_empty?: boolean | null;
+    line_ending_files?: string[];
   };
   monorepo: string[];
   has_gitpilot_config: boolean;
   secret_findings: Finding[];
   checks: Check[];
   gitignore_suggestions: string[];
+  tracked_build_output?: UntrackSuggestion[];
   blocking: boolean;
   route: ApplyRoute;
 }
@@ -319,7 +332,8 @@ export type ImportOutcome =
       deletions: string[];
       history_scanned: boolean;
     }
-  | { route: "publish"; result: PublishResult; files: string[] };
+  | { route: "publish"; result: PublishResult; files: string[] }
+  | { route: "publish_into"; repository: string; branch: string; history_scanned: boolean; files: string[] };
 
 export interface ValidateReport {
   name: string;
@@ -417,6 +431,8 @@ export interface BranchInfo {
   behind: number;
   last_commit: string;
   protected: boolean;
+  /** Was pushed, GitHub's copy is gone (merged + deleted there). */
+  gone?: boolean;
 }
 
 export interface BranchList {
@@ -438,4 +454,151 @@ export interface MergeOutcome {
   method: string;
   branch_deleted: boolean;
   local_updated: boolean;
+}
+
+// ---------------------------------------------------------------- v0.5.1
+
+export interface FailedStep {
+  number: number;
+  name: string;
+  conclusion: string;
+}
+
+export interface FailedJob {
+  name: string;
+  conclusion: string;
+  url: string;
+  steps: FailedStep[];
+}
+
+export interface FailureLine {
+  job: string;
+  step: string;
+  text: string;
+}
+
+export interface SourceRef {
+  file: string;
+  line: number;
+  column: number | null;
+  message: string;
+  exists: boolean;
+}
+
+export interface Hint {
+  id: string;
+  title: string;
+  detail: string;
+  url: string | null;
+}
+
+export interface RunFailure {
+  run_id: number;
+  url: string;
+  workflow: string;
+  branch: string;
+  conclusion: string;
+  jobs: FailedJob[];
+  lines: FailureLine[];
+  total_lines: number;
+  locations: SourceRef[];
+  hints: Hint[];
+}
+
+export interface UntrackSuggestion {
+  path: string;
+  kind: "build_output" | "env" | "sensitive";
+  files: number;
+}
+
+export interface UntrackPlan {
+  items: string[];
+  files: string[];
+  file_count: number;
+  rules: string[];
+  gitignore_diff: string;
+  on_github: boolean;
+  sensitive: string[];
+}
+
+export interface UntrackOutcome {
+  committed: boolean;
+  file_count: number;
+  rules: string[];
+  commit: string;
+  on_github: boolean;
+  sensitive: string[];
+}
+
+export type UpdateMode = "merge" | "rebase";
+
+export interface InProgress {
+  kind: UpdateMode;
+  conflicted: string[];
+  branch: string | null;
+}
+
+export interface RebaseCheck {
+  allowed: boolean;
+  pushed: boolean;
+  reason: string | null;
+}
+
+export interface UpdateInfo {
+  in_progress: InProgress | null;
+  rebase: RebaseCheck | null;
+}
+
+export interface UpdateOutcome {
+  state: "up_to_date" | "updated" | "conflicts";
+  mode: UpdateMode;
+  branch: string;
+  base: string;
+  incoming: number;
+  conflicted: string[];
+  needs_force_push: boolean;
+}
+
+export interface GeneratedFile {
+  path: string;
+  content: string;
+  exists: boolean;
+}
+
+export interface LocalPlan {
+  project: string;
+  supported: boolean;
+  reason: string | null;
+  docker: DockerState;
+  source: string;
+  has_dockerfile: boolean;
+  files: GeneratedFile[];
+  port: number;
+  url: string;
+  next_standalone: boolean | null;
+  prisma: boolean;
+  postgres_suggested: boolean;
+  uses_env_file: boolean;
+  compose_file: string;
+  notes: string[];
+}
+
+export interface ServiceState {
+  service: string;
+  state: string;
+  health: string;
+}
+
+export interface LocalStatus {
+  running: boolean;
+  services: ServiceState[];
+  url: string;
+}
+
+export interface LocalResult {
+  url: string;
+  healthy: boolean;
+  http_status: number;
+  services: ServiceState[];
+  written: string[];
 }

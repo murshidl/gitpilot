@@ -192,6 +192,11 @@ pub fn project_import(
         ImportOutcome::Publish { result, .. } => {
             println!("\nPublished: {} [{}]", result.url, result.visibility);
         }
+        ImportOutcome::PublishInto {
+            repository, branch, ..
+        } => {
+            println!("\nPushed {branch} into the empty repository {repository}");
+        }
     }
     Ok(())
 }
@@ -315,8 +320,8 @@ pub fn pr_list(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn pr_open(path: &Path, base: &str, title: Option<&str>) -> Result<()> {
-    let pr = branches::open_pr(UI, path, base, title)?;
+pub fn pr_open(path: &Path, base: &str, title: Option<&str>, from: Option<&str>) -> Result<()> {
+    let pr = branches::open_pr(UI, path, base, title, from)?;
     terminal::print_pr(&pr);
     println!("Merge when green: gitpilot pr merge {}", pr.number);
     Ok(())
@@ -681,5 +686,230 @@ pub fn status(path: Option<PathBuf>) -> Result<()> {
     } else {
         println!("Working tree:\n{}", state.changes);
     }
+    Ok(())
+}
+
+// ------------------------------------------------------------------ v0.5.1
+
+pub fn pipeline_failures(path: &Path, run: Option<u64>, open: bool) -> Result<()> {
+    let f = gitpilot_core::ci_failures::failure_details(path, run)?;
+    println!(
+        "Run {} ({}) on {}: {}",
+        f.run_id, f.workflow, f.branch, f.conclusion
+    );
+    println!("{}", f.url);
+    for job in &f.jobs {
+        println!("\nFailed job: {}", job.name);
+        for step in &job.steps {
+            println!(
+                "  step {}: {} ({})",
+                step.number, step.name, step.conclusion
+            );
+        }
+    }
+    if !f.lines.is_empty() {
+        println!("\nLast log lines ({} of {}):", f.lines.len(), f.total_lines);
+        for l in &f.lines {
+            println!("  {}", l.text);
+        }
+    }
+    if !f.locations.is_empty() {
+        println!("\nReferenced files:");
+        for r in &f.locations {
+            println!(
+                "  {}:{}{}",
+                r.file,
+                r.line,
+                if r.exists {
+                    ""
+                } else {
+                    "  (not in this checkout)"
+                }
+            );
+        }
+    }
+    for h in &f.hints {
+        println!("\nHint: {}\n  {}", h.title, h.detail);
+        if let Some(url) = &h.url {
+            println!("  {url}");
+        }
+    }
+    if open && let Some(r) = f.locations.iter().find(|r| r.exists) {
+        let chosen = editor::find(None)?;
+        editor::open(&chosen, path, Some(Path::new(&r.file)), Some(r.line))?;
+    }
+    Ok(())
+}
+
+pub fn untrack(
+    path: &Path,
+    items: &[String],
+    message: &str,
+    dry_run: bool,
+    yes: bool,
+) -> Result<()> {
+    use gitpilot_core::untrack;
+    if items.is_empty() {
+        let s = untrack::suggestions(path)?;
+        if s.is_empty() {
+            println!("Nothing suspicious is tracked (build output, .env, keys).");
+        }
+        for x in s {
+            println!("  {:<40} {} ({} file(s))", x.path, x.kind, x.files);
+        }
+        println!("Stop tracking: gitpilot untrack <path>...");
+        return Ok(());
+    }
+    let plan = untrack::plan(path, items)?;
+    println!(
+        "{} tracked file(s) leave Git (they stay on disk).",
+        plan.file_count
+    );
+    if !plan.gitignore_diff.is_empty() {
+        println!("{}", plan.gitignore_diff);
+    }
+    if plan.on_github {
+        println!(
+            "WARNING: already in GitHub's history; rotate secrets. History is never rewritten automatically: {}",
+            untrack::HISTORY_GUIDE
+        );
+    }
+    if dry_run {
+        return Ok(());
+    }
+    let out = untrack::stop_tracking(UI, path, items, message, yes)?;
+    println!(
+        "Committed {}: {} file(s) no longer tracked. Push with: gitpilot sync",
+        out.commit, out.file_count
+    );
+    Ok(())
+}
+
+fn print_update(out: &branches::UpdateOutcome) {
+    match out.state {
+        branches::UpdateState::UpToDate => {
+            println!("{} is up to date with {}.", out.branch, out.base)
+        }
+        branches::UpdateState::Updated => {
+            println!("Updated {}.", out.branch);
+            if out.needs_force_push {
+                println!("Rebased a branch that is on GitHub: gitpilot branch force-push");
+            } else {
+                println!("Push it: gitpilot branch push");
+            }
+        }
+        branches::UpdateState::Conflicts => {
+            println!("Conflicts in:");
+            for f in &out.conflicted {
+                println!("  {f}");
+            }
+            println!(
+                "Resolve them (remove the <<<<<<< ======= >>>>>>> markers), then: gitpilot branch continue   (or: gitpilot branch abort)"
+            );
+        }
+    }
+}
+
+pub fn branch_update(path: &Path, from: &str, rebase: bool) -> Result<()> {
+    let mode = if rebase {
+        branches::UpdateMode::Rebase
+    } else {
+        branches::UpdateMode::Merge
+    };
+    print_update(&branches::update_from(UI, path, from, mode)?);
+    Ok(())
+}
+
+pub fn branch_continue(path: &Path) -> Result<()> {
+    print_update(&branches::continue_update(UI, path)?);
+    Ok(())
+}
+
+pub fn branch_abort(path: &Path) -> Result<()> {
+    let kind = branches::abort_update(UI, path)?;
+    println!("Aborted the {kind:?}; the branch is back where it was.");
+    Ok(())
+}
+
+pub fn branch_force_push(path: &Path) -> Result<()> {
+    let p = branches::force_push_rebased(UI, path)?;
+    println!("Pushed {} (force-with-lease)", p.branch);
+    Ok(())
+}
+
+pub fn branch_delete_local(path: &Path, name: &str) -> Result<()> {
+    branches::delete_local(UI, path, name)?;
+    println!("Deleted the local copy of {name}.");
+    Ok(())
+}
+
+pub fn local_plan(path: &Path) -> Result<()> {
+    let p = gitpilot_core::local_deploy::plan(path)?;
+    if !p.supported {
+        println!("{}", p.reason.unwrap_or_default());
+        return Ok(());
+    }
+    println!("Source: {}", p.source);
+    println!("URL:    {}", p.url);
+    println!("Docker: {:?}", p.docker);
+    for f in &p.files {
+        println!(
+            "{}: {}",
+            f.path,
+            if f.exists {
+                "exists (used as is)"
+            } else {
+                "would be added (--write-files)"
+            }
+        );
+    }
+    if p.postgres_suggested {
+        println!("Prisma + PostgreSQL: add --postgres for a local database container.");
+    }
+    for n in &p.notes {
+        println!("Note: {n}");
+    }
+    println!("Compose file (outside the repository): {}", p.compose_file);
+    Ok(())
+}
+
+pub fn local_up(path: &Path, request: gitpilot_core::local_deploy::UpRequest) -> Result<()> {
+    let r = gitpilot_core::local_deploy::up(UI, path, &request)?;
+    println!(
+        "{} {}",
+        if r.healthy {
+            "Running and healthy:"
+        } else {
+            "Started, not answering yet:"
+        },
+        r.url
+    );
+    Ok(())
+}
+
+pub fn local_status(path: &Path) -> Result<()> {
+    let s = gitpilot_core::local_deploy::status(path)?;
+    if s.services.is_empty() {
+        println!("Not running.");
+    }
+    for x in &s.services {
+        println!("  {:<10} {:<10} {}", x.service, x.state, x.health);
+    }
+    if s.running {
+        println!("{}", s.url);
+    }
+    Ok(())
+}
+
+pub fn local_logs(path: &Path, tail: u32) -> Result<()> {
+    for l in gitpilot_core::local_deploy::logs(path, tail)? {
+        println!("{l}");
+    }
+    Ok(())
+}
+
+pub fn local_down(path: &Path) -> Result<()> {
+    gitpilot_core::local_deploy::down(UI, path)?;
+    println!("Stopped (database volume kept).");
     Ok(())
 }

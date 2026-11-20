@@ -3,6 +3,7 @@ import { api } from "../api";
 import { CancelButton, ErrorBox, FindingsTable, Log, Steps, useOperation } from "../components";
 import type { ProjectRow, PushOutcome, SyncOutcome } from "../types";
 import { useDetail } from "./Overview";
+import StopTracking from "./StopTracking";
 
 export default function Push({
   project,
@@ -43,10 +44,27 @@ export default function Push({
   };
 
   const blocked = op.error?.kind === "secrets_blocked";
+  const eol = new Set(detail?.eol_only ?? []);
+  const [eolFix, setEolFix] = useState<string | null>(null);
+  const fixEol = async () => {
+    try {
+      const added = await api.fixLineEndings(project.path);
+      setEolFix(added ? `Added "${added}" to .gitattributes. Push now commits the files with one line-ending style.` : ".gitattributes already has a text rule.");
+      load();
+    } catch (e) {
+      setEolFix((e as { message: string }).message);
+    }
+  };
 
   return (
     <section>
       <h1>Push &amp; Sync — {project.name}</h1>
+      {detail?.in_progress && (
+        <div className="banner warn" data-testid="push-in-progress">
+          A {detail.in_progress.kind} is in progress ({detail.in_progress.conflicted.length} conflicted file(s)). Finish it on
+          Branches &amp; PRs (Continue or Abort) before pushing.
+        </div>
+      )}
       <div className="card">
         <div className="muted small-text">
           Branch <span className="mono">{detail?.git?.branch ?? "…"}</span> → origin. GitPilot stages all changes, runs the
@@ -60,9 +78,22 @@ export default function Push({
             {detail.changes.map((c) => (
               <li key={c.file}>
                 <span className="status">{c.status}</span> {c.file}
+                {eol.has(c.file) && <span className="badge tone-none">line endings only</span>}
               </li>
             ))}
           </ul>
+        )}
+        {eol.size > 0 && (
+          <div className="banner info small-text" data-testid="eol-only">
+            {eol.size} file(s) differ only in line endings (CRLF/LF), not real edits: Git converts them on this PC. Fix once
+            with a .gitattributes rule, then Push commits them in one style.
+            <div className="actions">
+              <button className="small" onClick={fixEol}>
+                Add .gitattributes (* text=auto eol=lf)
+              </button>
+            </div>
+            {eolFix && <div>{eolFix}</div>}
+          </div>
         )}
         <label className="field">
           Commit message
@@ -119,6 +150,7 @@ export default function Push({
       {!blocked && <ErrorBox error={op.error} />}
       {result && <div className="banner ok">{result}</div>}
       <Log lines={op.log} />
+      <StopTracking path={project.path} active={active} onDone={() => load()} />
     </section>
   );
 }

@@ -4,6 +4,7 @@ import { api } from "../api";
 import { Badge, CancelButton, ErrorBox, FindingsTable, Log, Steps, useOperation } from "../components";
 import { canApply, canMerge, checksBadge, countLevels, defaultMode, LEVEL_ICON, MODE_HELP, prPollDelay } from "../logic";
 import type { CiMode, CommandError, HealthReport, ImportOutcome, PrInfo, ProjectRow, Proposal, Visibility } from "../types";
+import StopTracking from "./StopTracking";
 
 type Stage = "source" | "report" | "mode" | "apply" | "pr" | "done";
 
@@ -74,6 +75,23 @@ export default function ImportProject({
     window.addEventListener("gitpilot:import", start);
     return () => window.removeEventListener("gitpilot:import", start);
   }, []);
+
+  const [eolNote, setEolNote] = useState<string | null>(null);
+  const fixLineEndings = async () => {
+    if (!project) return;
+    setError(null);
+    try {
+      const added = await api.fixLineEndings(project.path);
+      setEolNote(
+        added
+          ? `Added "${added}" to .gitattributes. Commit it with Push (Push & Sync) so the files get one line-ending style, then Re-analyze.`
+          : ".gitattributes already has a text rule; Push commits the normalised files.",
+      );
+      await analyze(project);
+    } catch (e) {
+      setError(e as CommandError);
+    }
+  };
 
   const fixGitignore = async () => {
     if (!project) return;
@@ -290,6 +308,33 @@ export default function ImportProject({
               </div>
             </div>
           )}
+          {(report.git.line_ending_files?.length ?? 0) > 0 && (
+            <div className="card inner" data-testid="eol-fix">
+              <div className="small-text">
+                {report.git.line_ending_files!.length} file(s) changed only in line endings. One rule fixes it for everyone:
+              </div>
+              <div className="actions">
+                <button onClick={fixLineEndings}>Add .gitattributes (* text=auto eol=lf)</button>
+              </div>
+              {eolNote && <div className="small-text">{eolNote}</div>}
+            </div>
+          )}
+          {(report.tracked_build_output?.length ?? 0) > 0 && project && (
+            <div className="inner" data-testid="build-output">
+              <StopTracking
+                path={project.path}
+                active={stage === "report"}
+                preset={report.tracked_build_output!.map((s) => s.path)}
+                onDone={() => analyze(project)}
+              />
+            </div>
+          )}
+          {report.route === "publish_into" && (
+            <div className="banner info small-text" data-testid="publish-into-note">
+              The GitHub repository exists but is empty, so there is nothing to open a pull request against. “Publish into it”
+              commits this folder (you review the staged files; secret gate) and pushes it as the first branch.
+            </div>
+          )}
           {addedRules && (
             <div className="banner ok" data-testid="gitignore-added">
               {addedRules.length ? `Added to .gitignore: ${addedRules.join(" ")}` : ".gitignore already had GitPilot's rules."}
@@ -333,7 +378,9 @@ export default function ImportProject({
               <p className="muted small-text">
                 {proposal.route === "pull_request"
                   ? `Committed on ${proposal.branch} (from origin/${proposal.base}), pushed through the secret gates, then a pull request into ${proposal.base}. ${proposal.base} itself is never pushed.`
-                  : "Not on GitHub yet: GitPilot will git init (if needed), commit through the secret gate after you review the staged files, and create a new GitHub repository."}
+                  : proposal.route === "publish_into"
+                    ? `The GitHub repository ${report.git.github_repo ?? ""} is empty: GitPilot commits this folder through the secret gate after you review the staged files and pushes it as its first branch.`
+                    : "Not on GitHub yet: GitPilot will git init (if needed), commit through the secret gate after you review the staged files, and create a new GitHub repository."}
               </p>
               {proposal.route === "publish" && (
                 <div className="visibility-choice" data-testid="visibility">
@@ -367,7 +414,13 @@ export default function ImportProject({
               </details>
               <div className="actions">
                 <button className="primary" disabled={!canApply(report) || op.running} onClick={apply}>
-                  {proposal.route === "pull_request" ? "Apply via pull request" : visibility === "public" ? "Publish as PUBLIC repository" : "Publish as private repository"}
+                  {proposal.route === "pull_request"
+                    ? "Apply via pull request"
+                    : proposal.route === "publish_into"
+                      ? "Publish into it"
+                      : visibility === "public"
+                        ? "Publish as PUBLIC repository"
+                        : "Publish as private repository"}
                 </button>
                 <button onClick={() => setStage("report")}>Back</button>
               </div>
@@ -456,6 +509,8 @@ export default function ImportProject({
         <div className="banner ok" data-testid="import-done">
           {outcome?.route === "publish"
             ? `Published ${outcome.result.repository} with GitPilot's setup.`
+            : outcome?.route === "publish_into"
+              ? `Pushed ${outcome.branch} into ${outcome.repository} with GitPilot's setup.`
             : `Merged. GitPilot's setup is on ${pr?.base}. Use Sync on ${pr?.base} to bring it into your local checkout.`}
           {project && (
             <div className="actions">

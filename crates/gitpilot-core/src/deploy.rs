@@ -202,7 +202,7 @@ pub(crate) fn environment_jobs(
         yaml.push_str("    needs: build_image\n");
         yaml.push_str(&format!(
             "    if: {} && ({trigger})\n",
-            pipeline::on_branch(branch)
+            pipeline::on_branch(env.branch_or(branch))
         ));
         if env.github_environment {
             yaml.push_str(&format!("    environment: {}\n", env.name));
@@ -334,6 +334,9 @@ pub struct AddEnvironment {
     pub auto_deploy: bool,
     pub approval: bool,
     pub health_url: Option<String>,
+    /// Branch to deploy (default: the integration branch for non-production names when
+    /// the project has one, else the default branch).
+    pub branch: Option<String>,
 }
 
 /// Result of `env add`.
@@ -406,6 +409,13 @@ pub fn add_environment(
     if let Some(url) = &request.health_url {
         env.health_url = url.clone();
     }
+    env.branch = match &request.branch {
+        Some(b) if !b.trim().is_empty() => b.trim().to_owned(),
+        _ if !is_production_like(&env.name) && !settings.integration_branch.is_empty() => {
+            settings.integration_branch.clone()
+        }
+        _ => String::new(),
+    };
     if env.method == ConnectMethod::Ssh {
         env.runner_label.clear();
     }
@@ -567,15 +577,16 @@ pub fn deploy(ui: &dyn Ui, project: &Path, name: &str) -> Result<DeployDispatch>
         .with_context(|| format!("No environment '{name}' (gitpilot env list)"))?
         .clone();
     let repo = github::repo_from_cwd(&project)?;
+    let git_ref = env.branch_or(&settings.default_branch).to_owned();
     let question = if is_production_like(name) {
         format!(
-            "Deploy {} of {repo} to {name} (PRODUCTION, server {})? This changes a live server.",
-            settings.default_branch, env.server
+            "Deploy {git_ref} of {repo} to {name} (PRODUCTION, server {})? This changes a live server.",
+            env.server
         )
     } else {
         format!(
-            "Deploy {} of {repo} to {name} (server {})?",
-            settings.default_branch, env.server
+            "Deploy {git_ref} of {repo} to {name} (server {})?",
+            env.server
         )
     };
     util::ask(ui, ConfirmKind::DeployEnvironment, &question, false)?;
@@ -591,7 +602,7 @@ pub fn deploy(ui: &dyn Ui, project: &Path, name: &str) -> Result<DeployDispatch>
             "--repo",
             &repo,
             "--ref",
-            &settings.default_branch,
+            &git_ref,
             "-f",
             &input,
         ],
@@ -605,7 +616,7 @@ pub fn deploy(ui: &dyn Ui, project: &Path, name: &str) -> Result<DeployDispatch>
     Ok(DeployDispatch {
         repository: repo,
         environment: name.to_owned(),
-        git_ref: settings.default_branch,
+        git_ref,
         approval: env.approval && env.github_environment,
     })
 }

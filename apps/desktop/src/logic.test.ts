@@ -26,6 +26,11 @@ import {
   hostError,
   isProductionLike,
   labelNameError,
+  branchNameError,
+  canMergeAny,
+  ciBadge,
+  defaultPrBase,
+  mergeMethodLabel,
 } from "./logic";
 import type { Finding, HealthReport, PrInfo, RunSummary } from "./types";
 
@@ -275,5 +280,27 @@ describe("servers + environments", () => {
     expect(isProductionLike("uat")).toBe(false);
     expect(confirmIsDangerous("deploy_environment", "Deploy main to prod (PRODUCTION, server prod)?")).toBe(true);
     expect(confirmIsDangerous("deploy_environment", "Deploy main to uat (server uat)?")).toBe(false);
+  });
+});
+
+describe("branches + CI badge", () => {
+  it("CI column distinguishes not on GitHub / no workflow / runs", () => {
+    expect(ciBadge({ on_github: false, has_workflow: false, run: null }).text).toBe("not on GitHub");
+    expect(ciBadge({ on_github: true, has_workflow: false, run: null }).text).toBe("no workflow");
+    expect(ciBadge({ on_github: true, has_workflow: true, run: null }).text).toBe("no runs yet");
+    expect(ciBadge({ on_github: true, has_workflow: true, run: run("completed", "success") }).tone).toBe("ok");
+  });
+  it("branch names like the engine", () => {
+    for (const ok of ["feature/login", "fix/12-crash", "release-1.2"]) expect(branchNameError(ok)).toBeNull();
+    for (const bad of ["-x", "a..b", "a b", "feature/", "x.lock", "a//b", "HEAD", "a/.b"]) expect(branchNameError(bad)).not.toBeNull();
+  });
+  it("PR target and merge method", () => {
+    expect(defaultPrBase("feature/x", "main", true)).toBe("develop");
+    expect(defaultPrBase("develop", "main", true)).toBe("main");
+    expect(defaultPrBase("feature/x", "main", false)).toBe("main");
+    expect(mergeMethodLabel("develop", "main", "main")).toContain("merge commit");
+    expect(mergeMethodLabel("feature/x", "develop", "main")).toBe("squash");
+    expect(canMergeAny(pr({ head: "feature/x" }))).toBe(true);
+    expect(canMergeAny(pr({ checks_state: "pending" }))).toBe(false);
   });
 });

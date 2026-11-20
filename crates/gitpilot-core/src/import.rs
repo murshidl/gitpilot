@@ -485,19 +485,19 @@ pub fn analyze(path: &Path) -> Result<HealthReport> {
                 n.ends_with(".csproj") && n.to_ascii_lowercase().contains("test")
             }));
         }
-        Some(ProjectKind::Static | ProjectKind::Docker) | None => {}
+        Some(ProjectKind::Static | ProjectKind::Docker | ProjectKind::Other) | None => {}
     }
     let technology_label = match (technology, &framework) {
         (Some(kind), Some(fw)) => format!("{fw} ({kind})"),
         (Some(kind), None) => kind.to_string(),
-        (None, _) => "Unknown".to_owned(),
+        (None, _) => "Other (nothing to build)".to_owned(),
     };
     match technology {
         Some(_) => checks.push(ok("technology", format!("Technology: {technology_label}"))),
-        None => checks.push(fail(
+        None => checks.push(warn(
             "technology",
-            "No supported technology detected",
-            Some("GitPilot needs Cargo.toml, package.json, pyproject.toml/requirements.txt, go.mod, a .NET project, index.html or a Dockerfile in the folder root.".to_owned()),
+            "Nothing to build: security-only pipeline",
+            Some("No Cargo.toml, package.json, pyproject.toml/requirements.txt, go.mod, .NET project, index.html or Dockerfile in the folder root. GitPilot adds a pipeline that only runs the security scans (secrets in all history, code, dependencies, config).".to_owned()),
         )),
     }
     let (package_manager, lockfile) = match manager.clone() {
@@ -910,7 +910,8 @@ fn proposal_settings(path: &Path, base: &str) -> Result<PipelineConfig> {
     if config::pipeline_file(path).exists() {
         return config::read_pipeline(path);
     }
-    let kind = project::detect(path)?;
+    // Unknown technology: security-only pipeline.
+    let kind = project::detect(path).unwrap_or(ProjectKind::Other);
     let name = path
         .file_name()
         .context("Invalid project path")?

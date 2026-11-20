@@ -2,7 +2,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { Badge, ErrorBox } from "../components";
-import { groupProjects, mapLimit, runBadge, type Badge as BadgeT } from "../logic";
+import { ciBadge, groupProjects, mapLimit, type Badge as BadgeT } from "../logic";
 import type { CommandError, ProjectRow } from "../types";
 
 export default function Projects({
@@ -26,6 +26,16 @@ export default function Projects({
 }) {
   const [badges, setBadges] = useState<Record<string, BadgeT | "loading" | "error">>({});
   const [addError, setAddError] = useState<CommandError | null>(null);
+  const [askRemove, setAskRemove] = useState<string | null>(null);
+  const remove = async (p: ProjectRow) => {
+    setAskRemove(null);
+    try {
+      await api.removeProject(p.path);
+      refresh();
+    } catch (e) {
+      setAddError(e as CommandError);
+    }
+  };
 
   useEffect(() => {
     if (!loggedIn || projects.length === 0) return;
@@ -34,7 +44,7 @@ export default function Projects({
     mapLimit(projects, 3, async (p) => {
       let badge: BadgeT | "error";
       try {
-        badge = runBadge(await api.ci(p.path));
+        badge = ciBadge(await api.ci(p.path));
       } catch {
         badge = "error";
       }
@@ -89,6 +99,7 @@ export default function Projects({
                 <th>Technology</th>
                 <th>CI</th>
                 <th>Path</th>
+                <th />
               </tr>
             </thead>
             <tbody>
@@ -112,6 +123,23 @@ export default function Projects({
                       )}
                     </td>
                     <td className="mono muted">{p.path}</td>
+                    <td onClick={(e) => e.stopPropagation()}>
+                      {p.group === "registered" &&
+                        (askRemove === p.path ? (
+                          <span className="actions tight">
+                            <button className="small danger" onClick={() => remove(p)}>
+                              Remove
+                            </button>
+                            <button className="small" onClick={() => setAskRemove(null)}>
+                              Keep
+                            </button>
+                          </span>
+                        ) : (
+                          <button className="small" title="Remove from GitPilot (the folder is not touched)" onClick={() => setAskRemove(p.path)}>
+                            ✕
+                          </button>
+                        ))}
+                    </td>
                   </tr>
                 );
               })}

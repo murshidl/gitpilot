@@ -117,3 +117,5 @@ pre.yaml { background: #010409; border: 1px solid var(--border); border-radius: 
 .form-grid .wide { grid-column: span 2; }
 .field select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font: inherit; }
 .actions.tight { margin: 0; gap: 6px; }
+.form-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 12px; }
+tr.current-row td { background: var(--panel-2); }

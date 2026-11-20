@@ -21,7 +21,8 @@ export default function Deploy({
   const [error, setError] = useState<CommandError | null>(null);
   const [name, setName] = useState("uat");
   const [server, setServer] = useState("");
-  const [auto, setAuto] = useState(true);
+  const [auto, setAuto] = useState(false);
+  const [branch, setBranch] = useState("");
   const [approval, setApproval] = useState(false);
   const [health, setHealth] = useState("http://127.0.0.1:3000/health");
   const [added, setAdded] = useState<EnvironmentResult | null>(null);
@@ -43,11 +44,10 @@ export default function Deploy({
     if (active) load();
   }, [active, load]);
 
-  // Production-like names default to approval + manual deploys.
+  // Deploys run only after your confirmation (auto off); production also needs approval.
   useEffect(() => {
-    const prod = isProductionLike(name);
-    setApproval(prod);
-    setAuto(!prod);
+    setApproval(isProductionLike(name));
+    setAuto(false);
   }, [name]);
 
   const nameErr = labelNameError("environment", name);
@@ -56,7 +56,15 @@ export default function Deploy({
     setDispatched(null);
     const out = await op.run<EnvironmentResult>((on, id) =>
       api.addEnvironment(
-        { path: project.path, name: name.trim(), server, autoDeploy: auto, approval, healthUrl: health.trim() || null },
+        {
+          path: project.path,
+          name: name.trim(),
+          server,
+          autoDeploy: auto,
+          approval,
+          healthUrl: health.trim() || null,
+          branch: branch.trim() || null,
+        },
         on,
         id,
       ),
@@ -105,7 +113,7 @@ export default function Deploy({
                 <td>{e.server}</td>
                 <td>{e.method}</td>
                 <td>
-                  {e.auto_deploy ? "every push to main" : "on Deploy"}
+                  {e.branch || "main"} · {e.auto_deploy ? "every push" : "on Deploy (you confirm)"}
                   {e.approval && e.github_environment ? " · approval" : ""}
                   {!e.github_environment && <span className="muted"> · no GitHub environment</span>}
                 </td>
@@ -168,6 +176,10 @@ export default function Deploy({
                   ))}
                 </select>
               </label>
+              <label className="field">
+                Branch to deploy
+                <input value={branch} placeholder={isProductionLike(name) ? "main" : "develop (if set up), else main"} onChange={(e) => setBranch(e.target.value)} />
+              </label>
               <label className="field wide">
                 Health check URL (called on the server)
                 <input value={health} onChange={(e) => setHealth(e.target.value)} />
@@ -175,8 +187,8 @@ export default function Deploy({
             </div>
             {name && nameErr && <div className="small-text fail-text">{nameErr}</div>}
             <label className="check">
-              <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> Deploy on every push to
-              main
+              <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> Also deploy automatically
+              on every push (off: only when you press Deploy and confirm)
             </label>
             <label className="check">
               <input type="checkbox" checked={approval} onChange={(e) => setApproval(e.target.checked)} /> Require my approval

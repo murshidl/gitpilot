@@ -295,6 +295,10 @@ pub struct NewProjectRequest {
     pub publish: bool,
     /// Skip the publish confirmation (never the PUBLIC one).
     pub yes: bool,
+    /// After publishing, create `develop` (CI on it, UAT deploys from it) and protect
+    /// the default branch where the plan allows it.
+    #[serde(default)]
+    pub develop: bool,
 }
 
 /// Result of `project new --template`.
@@ -313,6 +317,8 @@ pub struct NewProjectResult {
     pub pins: Vec<PinStatus>,
     pub warnings: Vec<String>,
     pub published: Option<PublishResult>,
+    /// `develop` set up (see [`NewProjectRequest::develop`]).
+    pub develop: Option<crate::branches::DevelopSetup>,
 }
 
 /// Create in the configured workspace (`<root>/Private|Public/<name>`).
@@ -399,6 +405,18 @@ pub fn create_in(
     } else {
         None
     };
+    let develop = if request.develop {
+        Some(
+            crate::branches::setup_develop(ui, &folder).with_context(|| {
+                format!(
+                    "Project created at {}, but setting up develop failed",
+                    folder.display()
+                )
+            })?,
+        )
+    } else {
+        None
+    };
     Ok(NewProjectResult {
         name: name.to_owned(),
         path: folder,
@@ -411,6 +429,7 @@ pub fn create_in(
         pins: init.pins,
         warnings: init.warnings,
         published,
+        develop,
     })
 }
 

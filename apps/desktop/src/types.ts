@@ -189,7 +189,7 @@ export interface SyncOutcome {
 
 export type Visibility = "private" | "public";
 export type TemplateId = "rust" | "node-ts" | "python" | "static" | "docker" | "nextjs";
-export type ProjectKind = "rust" | "node" | "python" | "go" | "dotnet" | "static" | "docker";
+export type ProjectKind = "rust" | "node" | "python" | "go" | "dotnet" | "static" | "docker" | "other";
 
 export interface TemplateInfo {
   id: TemplateId;
@@ -224,6 +224,7 @@ export interface NewProjectResult {
   pins: PinStatus[];
   warnings: string[];
   published: PublishResult | null;
+  develop: DevelopSetup | null;
 }
 
 export type Level = "ok" | "warn" | "fail";
@@ -377,6 +378,7 @@ export interface EnvironmentConfig {
   github_environment: boolean;
   health_url: string;
   deploy_dir: string;
+  branch: string;
 }
 
 export interface EnvironmentResult {
@@ -394,4 +396,44 @@ export interface DeployDispatch {
   environment: string;
   git_ref: string;
   approval: boolean;
+}
+
+// ---------------------------------------------------------------- branches + PRs
+
+export interface CiState {
+  on_github: boolean;
+  has_workflow: boolean;
+  run: RunSummary | null;
+}
+
+export interface BranchInfo {
+  name: string;
+  local: boolean;
+  remote: boolean;
+  current: boolean;
+  ahead: number;
+  behind: number;
+  last_commit: string;
+  protected: boolean;
+}
+
+export interface BranchList {
+  current: string | null;
+  default_branch: string;
+  has_develop: boolean;
+  branches: BranchInfo[];
+  dirty: string[];
+}
+
+export interface DevelopSetup {
+  created: boolean;
+  protected: boolean;
+  notes: string[];
+}
+
+export interface MergeOutcome {
+  pr: PrInfo;
+  method: string;
+  branch_deleted: boolean;
+  local_updated: boolean;
 }

@@ -42,6 +42,16 @@ const COMMANDS: &[&str] = &[
     "env_add",
     "env_remove",
     "deploy_env",
+    "project_remove",
+    "branches_list",
+    "branches_fetch",
+    "branch_create",
+    "branch_switch",
+    "branch_push",
+    "develop_setup",
+    "prs_list",
+    "pr_open",
+    "pr_merge_branch",
 ];
 
 fn main() {

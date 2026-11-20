@@ -1,5 +1,6 @@
 // Pure UI logic (unit-tested in logic.test.ts).
 import type {
+  CiState,
   Check,
   ChecksState,
   CiMode,
@@ -276,3 +277,49 @@ export const METHOD_HELP: Record<"runner" | "ssh", string> = {
   runner: "GitHub's runner is installed on the server and calls GitHub (no inbound ports). For internal / VPN servers. Private repositories only.",
   ssh: "GitHub's runners SSH into the server with a deploy key GitPilot creates and stores in GitHub. For servers reachable from the internet.",
 };
+
+// ---------------------------------------------------------------- branches + CI badge
+
+/** Projects CI column: distinguishes "not on GitHub" and "no workflow" from "no runs". */
+export function ciBadge(state: CiState | null | undefined): Badge {
+  if (!state) return { tone: "none", text: "…" };
+  if (!state.on_github) return { tone: "none", text: "not on GitHub" };
+  if (state.run) return runBadge(state.run);
+  if (!state.has_workflow) return { tone: "none", text: "no workflow" };
+  return { tone: "none", text: "no runs yet" };
+}
+
+/** Same rule as the engine (branches::valid_branch_name). */
+export function branchNameError(name: string): string | null {
+  const n = name.trim();
+  if (!n) return "Enter a branch name, e.g. feature/login.";
+  if (
+    n.length > 100 ||
+    !/^[A-Za-z0-9][A-Za-z0-9/._-]*$/.test(n) ||
+    n.includes("..") ||
+    n.includes("//") ||
+    n.includes("/.") ||
+    n.endsWith("/") ||
+    n.endsWith(".") ||
+    n.endsWith(".lock") ||
+    n === "HEAD"
+  )
+    return "Letters, digits, '/', '.', '_' or '-' (e.g. feature/login).";
+  return null;
+}
+
+/** Where a PR from `head` should go by default: develop for features, main for develop. */
+export function defaultPrBase(head: string | null, defaultBranch: string, hasDevelop: boolean): string {
+  if (!head) return defaultBranch;
+  if (head === "develop" || !hasDevelop) return defaultBranch;
+  return "develop";
+}
+
+export function mergeMethodLabel(head: string, base: string, defaultBranch: string): string {
+  return head === "develop" && base === defaultBranch ? "merge commit (release)" : "squash";
+}
+
+/** Any open PR with green checks and no conflicts (the engine re-checks). */
+export function canMergeAny(pr: PrInfo | null): boolean {
+  return !!pr && pr.state === "OPEN" && pr.checks_state === "success" && pr.mergeable !== "CONFLICTING";
+}

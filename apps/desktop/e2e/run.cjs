@@ -394,8 +394,8 @@ async function main() {
       await page.click("text=Connect and add uat");
       await page.waitForSelector("[data-testid=env-added] >> text=uat connected to uat");
       const [add] = await calls(page, "env_add");
-      assert(add.args.autoDeploy === true && add.args.approval === false && add.args.server === "uat", JSON.stringify(add.args));
-      await page.waitForSelector("[data-testid=environments] >> text=every push to main");
+      assert(add.args.autoDeploy === false && add.args.approval === false && add.args.server === "uat", JSON.stringify(add.args));
+      await page.waitForSelector("[data-testid=environments] >> text=on Deploy (you confirm)");
       await page.screenshot({ path: path.join(SHOTS, "deploy-env-added.png") });
       await page.click("[data-testid=environments] button:has-text('Deploy')");
       await page.waitForSelector(".modal >> text=Deploy main of murshidl/x to uat");
@@ -412,6 +412,94 @@ async function main() {
       await page.waitForSelector(".modal.danger-card >> text=PRODUCTION");
       await page.screenshot({ path: path.join(SHOTS, "deploy-prod-confirm.png") });
       await page.click(".modal button:has-text('Cancel')");
+      await page.close();
+    });
+
+    console.log("Branches + pull requests");
+    await check("set up develop -> feature branch -> PR into develop -> merge when green -> release PR", async () => {
+      const page = await newPage(browser);
+      await page.evaluate(() => {
+        const H = window.__mock.handlers;
+        const ev = (opId, kind, label) => {
+          window.__mock.emit("gitpilot://event", { opId, event: { type: "step_started", kind, label } });
+          window.__mock.emit("gitpilot://event", { opId, event: { type: "step_finished", kind, label, ok: true } });
+        };
+        const br = (name, extra = {}) => ({ name, local: true, remote: true, current: false, ahead: 0, behind: 0, last_commit: "abc1234 init (1 minute ago)", protected: name === "main" || name === "develop", ...extra });
+        window.__b = { current: "main", default_branch: "main", has_develop: false, branches: [br("main", { current: true })], dirty: [] };
+        window.__prs = [];
+        const setCurrent = (n) => {
+          window.__b.current = n;
+          window.__b.branches = window.__b.branches.map((b) => ({ ...b, current: b.name === n }));
+        };
+        H.branches_list = async () => window.__b;
+        H.prs_list = async () => window.__prs;
+        H.branches_fetch = async () => window.__b;
+        H.develop_setup = async ({ opId }) => {
+          ev(opId, "branch", "Create develop from origin/main");
+          window.__b.has_develop = true;
+          window.__b.branches.push(br("develop"));
+          setCurrent("develop");
+          return { created: true, protected: false, notes: ["main protection needs GitHub Pro/Team for private repositories: release through pull requests anyway."] };
+        };
+        H.branch_create = async ({ opId, name, from }) => {
+          ev(opId, "branch", `Create ${name} from ${from}`);
+          window.__b.branches.push(br(name));
+          setCurrent(name);
+          return br(name, { current: true });
+        };
+        H.branch_switch = async ({ name }) => setCurrent(name);
+        H.pr_open = async ({ opId, base }) => {
+          ev(opId, "pull_request", "Open pull request");
+          const head = window.__b.current;
+          const n = head === "develop" ? 8 : 7;
+          const pr = { number: n, url: `https://github.com/murshidl/x/pull/${n}`, state: "OPEN", title: head === "develop" ? "Release: develop → main" : head, head, base, mergeable: "MERGEABLE", checks_state: "pending", checks: [{ name: "GitPilot CI/CD / ci", status: "in_progress", conclusion: "", url: "u" }] };
+          window.__prs = [...window.__prs, pr];
+          return pr;
+        };
+        H.pr_merge_branch = async ({ opId, number }) => {
+          const pr = window.__prs.find((p) => p.number === number);
+          const release = pr.base === "main";
+          const yes = await window.__mock.confirm(opId, "merge_pr", `Merge PR #${number} (${pr.head} → ${pr.base}) with a ${release ? "merge commit" : "squash"}?`);
+          if (!yes) throw { kind: "cancelled", message: "Cancelled." };
+          window.__prs = window.__prs.filter((p) => p.number !== number);
+          if (!release) window.__b.branches = window.__b.branches.filter((b) => b.name !== pr.head);
+          setCurrent(pr.base);
+          return { pr: { ...pr, state: "MERGED" }, method: release ? "merge" : "squash", branch_deleted: !release, local_updated: true };
+        };
+      });
+      await page.click("td:has-text('gitpilot-ci-demo')");
+      await page.click("button.nav:has-text('Branches')");
+      await page.waitForSelector("[data-testid=no-develop]");
+      await page.click("text=Set up develop");
+      await page.waitForSelector("text=needs GitHub Pro/Team");
+      await page.waitForSelector("[data-testid=branches] >> text=● develop");
+      await page.fill(".card:has-text('New branch') input", "feature/login");
+      await page.click("text=Create and push");
+      await page.waitForSelector("[data-testid=branches] >> text=● feature/login");
+      const [create] = await calls(page, "branch_create");
+      assert(create.args.from === "develop" && create.args.push === true, JSON.stringify(create.args));
+      const base = await page.inputValue(".card:has-text('Pull request from') select");
+      assert(base === "develop", `feature PR base defaults to develop, got ${base}`);
+      await page.click("text=Open pull request");
+      await page.waitForSelector("[data-testid=pr-7]");
+      assert(await page.isDisabled("[data-testid=pr-7] button:has-text('Merge')"), "merge disabled while checks run");
+      await page.evaluate(() => {
+        window.__prs = window.__prs.map((p) => ({ ...p, checks_state: "success", checks: [{ ...p.checks[0], status: "completed", conclusion: "success" }] }));
+      });
+      await page.click("button:has-text('Fetch from GitHub')");
+      await page.waitForSelector("[data-testid=pr-7] button:has-text('Merge'):not([disabled])");
+      await page.screenshot({ path: path.join(SHOTS, "branches-pr-green.png") });
+      await page.click("[data-testid=pr-7] button:has-text('Merge')");
+      await page.waitForSelector(".modal >> text=squash");
+      await page.click(".modal button.primary");
+      await page.waitForSelector("[data-testid=merged] >> text=branch deleted");
+      await page.waitForSelector("[data-testid=merged] button:has-text('Deploy to UAT')");
+      // Release PR: develop -> main
+      const base2 = await page.inputValue(".card:has-text('Pull request from') select");
+      assert(base2 === "main", `release PR base defaults to main, got ${base2}`);
+      await page.click("text=Open pull request");
+      await page.waitForSelector("[data-testid=pr-8] >> text=Release");
+      await page.screenshot({ path: path.join(SHOTS, "branches-release.png") });
       await page.close();
     });
   } finally {

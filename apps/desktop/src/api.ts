@@ -3,6 +3,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppInfo,
+  BranchInfo,
+  BranchList,
+  CiState,
+  DevelopSetup,
+  MergeOutcome,
   DeployDispatch,
   EnvironmentConfig,
   EnvironmentResult,
@@ -86,7 +91,7 @@ export const api = {
   projects: () => call<ProjectRow[]>("projects_list"),
   addProject: (path: string) => call<ProjectRow>("project_add", { path }),
   detail: (path: string) => call<ProjectDetail>("project_detail", { path }),
-  ci: (path: string) => call<RunSummary | null>("project_ci", { path }),
+  ci: (path: string) => call<CiState>("project_ci", { path }),
   runs: (path: string, limit = 15) => call<RunSummary[]>("runs_list", { path, limit }),
   scanTools: (path: string) => call<ToolsReport>("scan_tools", { path }),
   openEditor: (path: string, file?: string | null, line?: number | null) =>
@@ -112,7 +117,7 @@ export const api = {
   refreshScopes: (on: OnEvent, opId?: string) => runOp<string>("auth_refresh", {}, on, opId),
   templates: () => call<TemplateInfo[]>("templates_list"),
   newProject: (
-    args: { name: string; template: TemplateId; visibility: Visibility; publish: boolean },
+    args: { name: string; template: TemplateId; visibility: Visibility; publish: boolean; develop: boolean },
     on: OnEvent,
     opId?: string,
   ) => runOp<NewProjectResult>("project_new", args, on, opId),
@@ -138,7 +143,15 @@ export const api = {
   testServer: (name: string, on: OnEvent, opId?: string) => runOp<ServerCheck>("server_test", { name }, on, opId),
   environments: (path: string) => call<EnvironmentConfig[]>("env_list", { path }),
   addEnvironment: (
-    args: { path: string; name: string; server: string; autoDeploy: boolean; approval: boolean; healthUrl: string | null },
+    args: {
+      path: string;
+      name: string;
+      server: string;
+      autoDeploy: boolean;
+      approval: boolean;
+      healthUrl: string | null;
+      branch: string | null;
+    },
     on: OnEvent,
     opId?: string,
   ) => runOp<EnvironmentResult>("env_add", args, on, opId),
@@ -146,4 +159,20 @@ export const api = {
     runOp<string>("env_remove", { path, name }, on, opId),
   deployEnvironment: (path: string, name: string, on: OnEvent, opId?: string) =>
     runOp<DeployDispatch>("deploy_env", { path, name }, on, opId),
+
+  // Branches + pull requests
+  removeProject: (path: string) => call<string>("project_remove", { path }),
+  branches: (path: string) => call<BranchList>("branches_list", { path }),
+  fetchBranches: (path: string, on: OnEvent, opId?: string) => runOp<BranchList>("branches_fetch", { path }, on, opId),
+  createBranch: (path: string, name: string, from: string | null, push: boolean, on: OnEvent, opId?: string) =>
+    runOp<BranchInfo>("branch_create", { path, name, from, push }, on, opId),
+  switchBranch: (path: string, name: string, on: OnEvent, opId?: string) =>
+    runOp<void>("branch_switch", { path, name }, on, opId),
+  pushBranch: (path: string, on: OnEvent, opId?: string) => runOp<string>("branch_push", { path }, on, opId),
+  setupDevelop: (path: string, on: OnEvent, opId?: string) => runOp<DevelopSetup>("develop_setup", { path }, on, opId),
+  prs: (path: string) => call<PrInfo[]>("prs_list", { path }),
+  openPr: (path: string, base: string, title: string | null, on: OnEvent, opId?: string) =>
+    runOp<PrInfo>("pr_open", { path, base, title }, on, opId),
+  mergeBranchPr: (path: string, number: number, on: OnEvent, opId?: string) =>
+    runOp<MergeOutcome>("pr_merge_branch", { path, number }, on, opId),
 };

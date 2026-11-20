@@ -26,6 +26,7 @@ export default function NewProject({
   const [visibility, setVisibility] = useState<Visibility>("private");
   const [publish, setPublish] = useState(true);
   const [openEditor, setOpenEditor] = useState(true);
+  const [develop, setDevelop] = useState(true);
   const [result, setResult] = useState<NewProjectResult | null>(null);
   const [actionError, setActionError] = useState<CommandError | null>(null);
   const op = useOperation();
@@ -45,7 +46,11 @@ export default function NewProject({
     setResult(null);
     setActionError(null);
     const out = await op.run<NewProjectResult>((on, id) =>
-      api.newProject({ name: name.trim(), template, visibility, publish: publish && loggedIn }, on, id),
+      api.newProject(
+        { name: name.trim(), template, visibility, publish: publish && loggedIn, develop: develop && publish && loggedIn },
+        on,
+        id,
+      ),
     );
     if (out) {
       setResult(out);
@@ -146,6 +151,15 @@ export default function NewProject({
               Publish to GitHub now {loggedIn ? "" : "(log in first)"}
             </label>
             <label className="check">
+              <input
+                type="checkbox"
+                checked={develop && publish && loggedIn}
+                disabled={!publish || !loggedIn}
+                onChange={(e) => setDevelop(e.target.checked)}
+              />
+              Create develop branch (work on develop, release to main; main protected)
+            </label>
+            <label className="check">
               <input type="checkbox" checked={openEditor && hasEditor} disabled={!hasEditor} onChange={(e) => setOpenEditor(e.target.checked)} />
               Open in {editorName} after creation
             </label>
@@ -204,6 +218,11 @@ export default function NewProject({
                   {result.pins.map((p) => `${p.action} ${p.sha ? p.sha.slice(0, 12) : "(tag, not pinned)"}`).join(" · ")}
                 </dd>
               </dl>
+              {result.develop?.notes.map((n) => (
+                <div key={n} className="banner info">
+                  {n}
+                </div>
+              ))}
               {result.warnings.map((w) => (
                 <div key={w} className="banner warn">
                   {w}

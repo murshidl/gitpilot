@@ -110,6 +110,9 @@ pub struct PipelineConfig {
     /// GitPilot owns `.github/workflows/gitpilot.yml` (regenerates it on pin / re-sync).
     /// `false` after `gitpilot pipeline eject`: the file is then never touched again.
     pub managed: bool,
+    /// Long-lived integration branch (usually `develop`): CI also runs on pushes to it
+    /// and non-production environments deploy from it. Empty = main only.
+    pub integration_branch: String,
     /// `sha256:<hex>` of the workflow GitPilot last wrote; a different file content means
     /// it was edited by hand (`pipeline validate`, app Overview).
     pub workflow_hash: String,
@@ -146,6 +149,8 @@ pub struct EnvironmentConfig {
     pub health_url: String,
     /// Base folder on the server.
     pub deploy_dir: String,
+    /// Branch deployed to this environment (empty = the default branch).
+    pub branch: String,
 }
 
 impl Default for EnvironmentConfig {
@@ -160,6 +165,7 @@ impl Default for EnvironmentConfig {
             github_environment: true,
             health_url: "http://127.0.0.1:3000/health".to_owned(),
             deploy_dir: crate::servers::DEFAULT_DEPLOY_DIR.to_owned(),
+            branch: String::new(),
         }
     }
 }
@@ -192,6 +198,15 @@ impl EnvironmentConfig {
             bail!("Invalid health URL '{}'", self.health_url);
         }
         Ok(())
+    }
+
+    /// The branch this environment deploys (falls back to `default_branch`).
+    pub fn branch_or<'a>(&'a self, default_branch: &'a str) -> &'a str {
+        if self.branch.is_empty() {
+            default_branch
+        } else {
+            &self.branch
+        }
     }
 
     /// GitHub Actions job id: deploy_<name with '-' as '_'>.
@@ -237,6 +252,7 @@ impl Default for PipelineConfig {
             default_branch: "main".to_owned(),
             pin_actions: true,
             managed: true,
+            integration_branch: String::new(),
             workflow_hash: String::new(),
             actions: BTreeMap::new(),
             security: SecuritySettings::default(),

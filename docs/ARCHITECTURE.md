@@ -28,11 +28,13 @@ crates/
     src/scaffold.rs           project new --template: bundled templates (templates/*.tmpl) + pinned create-next-app
     src/import.rs             project import: HealthReport, Proposal, apply via gitpilot/setup PR, PrInfo, merge
     src/servers.rs            connected servers (servers.toml), SSH test, runner install, deploy-key install
+    src/branches.rs           branch list/new/switch/push, setup develop (+main protection), PR open/list/merge policy
     src/deploy.rs             deploy environments: env add/remove, GitHub environment + secrets, deploy jobs, deploy
     src/editor.rs             VS Code / Cursor detection, open project or file:line (--goto), open folder, open https URL
     templates/                bundled template files (*.tmpl; placeholders {{name}} {{crate_name}} {{npm_name}} {{py_name}})
     tests/ui_flows.rs         engine flows through RecordingUi against real git + bare remotes
     tests/create_import.rs    project new / import / PR / merge / scope flows with a fake gh on PATH (unix)
+    tests/branch_flows.rs     develop setup, feature/release PRs + merge policy, remote-only branches, security-only pipeline (unix)
     tests/deploy_flows.rs     servers + environments with fake ssh/gh/ssh-keygen, deploy script vs fake docker/curl
   gitpilot-cli/               the `gitpilot` binary
     src/main.rs               Clap dispatch, error printing, exit code
@@ -175,4 +177,14 @@ A Jenkins-like system needs runner allocation, job isolation, queuing, webhook v
 
 **deploy** — `add_environment(ui, project, AddEnvironment) -> EnvironmentResult`: GitHub environment (`PUT repos/R/environments/E`, required reviewer when `approval`; fallback to repository secrets with suffix when unsupported), connect the server (runner or deploy key + `gh secret set` via stdin + `gh variable set`), `deploy/compose.yml` if missing, `[[environments]]` in gitpilot.toml and the managed workflow regenerated (`pipeline::rewrite_managed`). Workflow: `build_image` (push / dispatch with a target) -> `deploy_<env>` per environment (runner: `runs-on: [self-hosted, linux, gitpilot-<server>]`; ssh: `ubuntu-latest` + `ssh ... bash -s`), both piping the same `DEPLOY_SCRIPT` (compose up --wait, health check, rollback, history). `deploy(ui, project, env)` asks `ConfirmKind::DeployEnvironment` and runs `gh workflow run gitpilot.yml -f target=<env>`.
 
-App: Servers screen (add/test/remove) and a project Deploy screen; commands `servers_list`, `server_add`, `server_remove`, `server_test`, `env_list`, `env_add`, `env_remove`, `deploy_env` (39 commands in total).
+App: Servers screen (add/test/remove) and a project Deploy screen; commands `servers_list`, `server_add`, `server_remove`, `server_test`, `env_list`, `env_add`, `env_remove`, `deploy_env` (49 commands in total).
+
+## Branches and pull requests (v0.5.0)
+
+**branches** — `list(path) -> BranchList` (local + `origin/*`, ahead/behind, last commit, protected = default branch or `develop`, dirty files), `fetch`, `create(ui, path, name, from, push)`, `switch` (a GitHub-only branch is checked out tracking `origin/<name>`), `push_branch`. `setup_develop(ui, path) -> DevelopSetup`: clean tree required -> fetch -> `develop` from `origin/<default>` -> `integration_branch = "develop"` in gitpilot.toml + managed workflow regenerated (push triggers on both branches) -> `git::commit_paths` -> push -> `PUT repos/R/branches/<default>/protection` (PR required, 0 approvals, no force-push/deletion; failure on free private repos becomes a note). PRs: `open_pr(ui, path, base, title)` pushes the current branch first and refuses a dirty tree; `merge_pr(ui, path, n) -> MergeOutcome` requires green checks, asks `ConfirmKind::MergePr`, uses `--merge` for develop -> default (release) and `--squash --delete-branch` otherwise (protected heads are never deleted), then fast-forwards the local base. `git::push_branch` history-gates only `origin/<default>..HEAD` for a branch's first push.
+
+**Environments and branches** — `[[environments]]` gain `branch` (default: the default branch); `auto_deploy` defaults to off, so a deploy happens only through `deploy` (confirm) and `gh workflow run --ref <branch> -f target=<env>`.
+
+**Security-only pipeline** — `ProjectKind::Other` is never auto-detected; import picks it when no technology is found (a Warn, not a blocker). The `ci` job prints "Nothing to build"; the `security` job runs as for any project.
+
+App: Branches & PRs screen; commands `project_remove`, `branches_list`, `branches_fetch`, `branch_create`, `branch_switch`, `branch_push`, `develop_setup`, `prs_list`, `pr_open`, `pr_merge_branch`. `project_ci` returns `CiState{on_github, has_workflow, run}` for the Projects CI column.

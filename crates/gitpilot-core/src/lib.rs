@@ -7,6 +7,7 @@
 //! results. Front ends: `gitpilot-cli` (terminal) and, from v0.4.0, the desktop app.
 
 pub mod auth;
+pub mod branches;
 pub mod config;
 pub mod deploy;
 pub mod editor;

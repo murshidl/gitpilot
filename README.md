@@ -26,10 +26,11 @@ gitpilot                       # interactive manager
 
 | Task | Command |
 |---|---|
-| New project from a template | `gitpilot project new NAME --template rust\|node-ts\|python\|static\|docker\|nextjs [--public] [--publish] [--open]` |
+| New project from a template | `gitpilot project new NAME --template rust\|node-ts\|python\|static\|docker\|nextjs [--public] [--publish] [--develop] [--open]` |
 | Onboard an existing project via PR | `gitpilot project import --path PATH [--mode keep\|side-by-side\|take-over] [--dry-run]` |
 | Setup PR checks / merge when green | `gitpilot project pr --path PATH [--merge]` |
 | Add the `workflow` scope | `gitpilot auth refresh` |
+| Stop tracking a registered folder | `gitpilot project remove NAME_OR_PATH` (files and GitHub untouched) |
 | Hand-edited GitPilot workflow | `gitpilot pipeline resync` (overwrite) or `gitpilot pipeline eject` (stop managing) |
 
 New projects get README, `.gitignore`, `.gitattributes`, `gitpilot.toml`, a SHA-pinned workflow,
@@ -38,6 +39,25 @@ New projects get README, `.gitignore`, `.gitattributes`, `gitpilot.toml`, a SHA-
 writes only `gitpilot.toml` + `.github/workflows/gitpilot.yml` (take-over also removes the other
 workflow files) on branch `gitpilot/setup` and opens a pull request — the default branch is never
 pushed. Generated workflows start with `# managed-by: gitpilot`; files without it are never overwritten.
+A folder with nothing GitPilot can build (documents, designs, unknown tech) gets a security-only
+pipeline (`kind = "other"`: secret + dependency/config scanning, no build).
+
+## Branches, pull requests and releases (v0.5.0)
+
+```sh
+gitpilot branch setup-develop              # develop from main, pushed; main protected where the plan allows
+gitpilot branch new feature/login          # from develop (or main), switched to and pushed
+gitpilot push -m "Login page"              # work as usual
+gitpilot pr open                           # feature/* -> develop (develop -> main = release PR)
+gitpilot pr list
+gitpilot pr merge 7                        # only when every check is green; you confirm
+gitpilot branch list | switch NAME | push
+```
+
+Feature PRs are squash-merged and the branch deleted; release PRs (develop -> main) use a merge commit
+and never delete develop. A new branch's first push scans only the commits that are not on GitHub's
+default branch yet. Branch protection on private repositories needs GitHub Pro/Team; without it GitPilot
+still only ever merges through pull requests.
 
 ## Common commands
 
@@ -66,12 +86,15 @@ Connect a server once, then deploy any project to it as a named environment:
 gitpilot server add uat --host 10.0.0.15 --user deploy --method runner   # internal / VPN server
 gitpilot server add prod --host app.example.com --user deploy --method ssh
 gitpilot server test uat                       # SSH key login, Docker, Compose, curl, sudo, deploy folder
-gitpilot env add uat --server uat --auto       # in a project: deploy on every push to main
+gitpilot env add uat --server uat --branch develop   # in a project: UAT tracks develop
 gitpilot env add prod --server prod --approval # deploy on demand, after your approval on GitHub
 gitpilot push -m "Add deploy environments"     # activates the regenerated workflow
+gitpilot deploy uat                            # confirm, then GitHub Actions deploys develop to UAT
 gitpilot deploy prod                           # red confirmation, then GitHub Actions deploys
 ```
 
+- Deploys happen only when you run `deploy` and confirm (add `--auto` to `env add` to deploy on every push
+  to that environment's branch instead).
 - `runner`: GitPilot installs GitHub's runner on the server over SSH (download verified with GitHub's
   published sha256, registration token only on stdin). The runner calls GitHub, so no inbound ports.
   Private repositories only.

@@ -10,8 +10,8 @@ use gitpilot_core::types::{Visibility, selected_visibility};
 use gitpilot_core::{auth, config, github, pipeline, util};
 
 use crate::cli::{
-    AuthAction, Cli, Commands, ConfigAction, EnvAction, PipelineAction, ProjectAction, RepoAction,
-    ServerAction, WorkspaceAction,
+    AuthAction, BranchAction, Cli, Commands, ConfigAction, EnvAction, PipelineAction, PrAction,
+    ProjectAction, RepoAction, ServerAction, WorkspaceAction,
 };
 use crate::commands::UI;
 
@@ -43,14 +43,15 @@ fn run() -> Result<()> {
                 private,
                 publish,
                 open,
+                develop,
             } => {
                 let visibility =
                     selected_visibility(public, private).unwrap_or(Visibility::Private);
                 match template {
                     None => commands::project_new(&name, visibility)?,
-                    Some(template) => {
-                        commands::project_create(&name, template, visibility, publish, open)?
-                    }
+                    Some(template) => commands::project_create(
+                        &name, template, visibility, publish, open, develop,
+                    )?,
                 }
             }
             ProjectAction::Import {
@@ -68,6 +69,7 @@ fn run() -> Result<()> {
                 merge,
             } => commands::project_pr(&util::project_path(path)?, number, merge)?,
             ProjectAction::Add { path } => commands::project_add(&path)?,
+            ProjectAction::Remove { project } => commands::project_remove(&project)?,
             ProjectAction::List => commands::project_list()?,
             ProjectAction::Detect { path } => commands::project_detect(&util::project_path(path)?)?,
             ProjectAction::Clone { repo } => commands::project_clone(&repo)?,
@@ -149,6 +151,33 @@ fn run() -> Result<()> {
         Some(Commands::Deploy { target, path }) => {
             commands::deploy(&util::project_path(path)?, &target)?
         }
+        Some(Commands::Branch { action }) => match action {
+            BranchAction::List { path } => commands::branch_list(&util::project_path(path)?)?,
+            BranchAction::New {
+                name,
+                from,
+                no_push,
+                path,
+            } => {
+                commands::branch_new(&util::project_path(path)?, &name, from.as_deref(), !no_push)?
+            }
+            BranchAction::Switch { name, path } => {
+                commands::branch_switch(&util::project_path(path)?, &name)?
+            }
+            BranchAction::Push { path } => commands::branch_push(&util::project_path(path)?)?,
+            BranchAction::SetupDevelop { path } => {
+                commands::setup_develop(&util::project_path(path)?)?
+            }
+        },
+        Some(Commands::Pr { action }) => match action {
+            PrAction::List { path } => commands::pr_list(&util::project_path(path)?)?,
+            PrAction::Open { base, title, path } => {
+                commands::pr_open(&util::project_path(path)?, &base, title.as_deref())?
+            }
+            PrAction::Merge { number, path } => {
+                commands::pr_merge(&util::project_path(path)?, number)?
+            }
+        },
         Some(Commands::Server { action }) => match action {
             ServerAction::Add {
                 name,
@@ -170,6 +199,7 @@ fn run() -> Result<()> {
                 auto,
                 approval,
                 health_url,
+                branch,
                 path,
             } => commands::env_add(
                 &util::project_path(path)?,
@@ -178,6 +208,7 @@ fn run() -> Result<()> {
                 auto,
                 approval,
                 health_url,
+                branch,
             )?,
             EnvAction::List { path } => commands::env_list(&util::project_path(path)?)?,
             EnvAction::Remove { name, path } => {

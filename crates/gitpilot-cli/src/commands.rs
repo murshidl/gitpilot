@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
+use gitpilot_core::branches;
 use gitpilot_core::error::{self, SecurityGateFailed};
 use gitpilot_core::github::LinkOutcome;
 use gitpilot_core::import::{self, CiMode, ImportOutcome, ImportRequest, PrInfo};
@@ -91,6 +92,7 @@ pub fn project_create(
     visibility: Visibility,
     publish: bool,
     open: bool,
+    develop: bool,
 ) -> Result<()> {
     let result = scaffold::create(
         UI,
@@ -100,6 +102,7 @@ pub fn project_create(
             visibility,
             publish,
             yes: false,
+            develop,
         },
     )?;
     println!(
@@ -122,6 +125,11 @@ pub fn project_create(
             "Publish later: gitpilot publish --path \"{}\"",
             result.path.display()
         );
+    }
+    if let Some(d) = &result.develop {
+        for note in &d.notes {
+            println!("{note}");
+        }
     }
     if open {
         let chosen = editor::find(None)?;
@@ -209,6 +217,118 @@ pub fn pipeline_eject(path: &Path) -> Result<()> {
     println!(
         "GitPilot no longer manages {} (managed = false in gitpilot.toml).",
         result.workflow.display()
+    );
+    Ok(())
+}
+
+pub fn project_remove(project: &str) -> Result<()> {
+    let name = project::unregister(project)?;
+    println!("{name} removed from GitPilot (the folder is unchanged).");
+    Ok(())
+}
+
+pub fn branch_list(path: &Path) -> Result<()> {
+    branches::fetch(UI, path)?;
+    let list = branches::list(path)?;
+    for b in &list.branches {
+        let place = match (b.local, b.remote) {
+            (true, true) => "here + GitHub",
+            (true, false) => "here only",
+            (false, true) => "GitHub only",
+            (false, false) => "",
+        };
+        println!(
+            "{} {:<24} {:<13} {}{}  {}",
+            if b.current { "*" } else { " " },
+            b.name,
+            place,
+            if b.ahead > 0 && b.remote {
+                format!("↑{} ", b.ahead)
+            } else {
+                String::new()
+            },
+            if b.behind > 0 {
+                format!("↓{} ", b.behind)
+            } else {
+                String::new()
+            },
+            b.last_commit
+        );
+    }
+    if !list.has_develop {
+        println!("\nNo develop branch yet: gitpilot branch setup-develop");
+    }
+    Ok(())
+}
+
+pub fn branch_new(path: &Path, name: &str, from: Option<&str>, push: bool) -> Result<()> {
+    let b = branches::create(UI, path, name, from, push)?;
+    println!(
+        "On new branch {}{}",
+        b.name,
+        if b.remote {
+            " (pushed to origin)"
+        } else {
+            " (local only)"
+        }
+    );
+    Ok(())
+}
+
+pub fn branch_switch(path: &Path, name: &str) -> Result<()> {
+    branches::switch(UI, path, name)?;
+    println!("Switched to {name}");
+    Ok(())
+}
+
+pub fn branch_push(path: &Path) -> Result<()> {
+    let pushed = branches::push_branch(UI, path)?;
+    println!("Pushed {} to origin", pushed.branch);
+    Ok(())
+}
+
+pub fn setup_develop(path: &Path) -> Result<()> {
+    let d = branches::setup_develop(UI, path)?;
+    for note in &d.notes {
+        println!("{note}");
+    }
+    Ok(())
+}
+
+pub fn pr_list(path: &Path) -> Result<()> {
+    let prs = branches::list_prs(path)?;
+    if prs.is_empty() {
+        println!("No open pull requests.");
+    }
+    for pr in &prs {
+        terminal::print_pr(pr);
+    }
+    Ok(())
+}
+
+pub fn pr_open(path: &Path, base: &str, title: Option<&str>) -> Result<()> {
+    let pr = branches::open_pr(UI, path, base, title)?;
+    terminal::print_pr(&pr);
+    println!("Merge when green: gitpilot pr merge {}", pr.number);
+    Ok(())
+}
+
+pub fn pr_merge(path: &Path, number: u64) -> Result<()> {
+    let out = branches::merge_pr(UI, path, number)?;
+    println!(
+        "PR #{} merged ({}){}{}",
+        out.pr.number,
+        out.method,
+        if out.branch_deleted {
+            ", branch deleted"
+        } else {
+            ""
+        },
+        if out.local_updated {
+            ", local branch updated"
+        } else {
+            ""
+        }
     );
     Ok(())
 }
@@ -440,6 +560,7 @@ pub fn env_add(
     auto: bool,
     approval: bool,
     health_url: Option<String>,
+    branch: Option<String>,
 ) -> Result<()> {
     let server = store()?.get(server_name)?;
     let result = gitpilot_core::deploy::add_environment(
@@ -452,6 +573,7 @@ pub fn env_add(
             auto_deploy: auto,
             approval,
             health_url,
+            branch,
         },
     )?;
     let e = &result.environment;

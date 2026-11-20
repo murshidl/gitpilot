@@ -104,3 +104,12 @@ Docs: https://docs.github.com/en/actions/reference/security/secure-use
 - Deploy jobs run only from the default branch, after `ci` + `security` and the image scan; production
   can require a GitHub required-reviewer approval and is always confirmed in red in GitPilot. The GHCR
   token reaches the server only via `docker login --password-stdin` and is unset/logged out after use.
+
+## Branches and releases (v0.5.0)
+
+- GitPilot merges only through pull requests whose checks are all green, after an explicit confirmation
+  (never skipped by `--yes`). It never force-pushes and never deletes `main`/`develop`.
+- `setup-develop` asks GitHub to protect the default branch (pull request required, no force-push, no
+  deletion). On free private repositories GitHub refuses; GitPilot reports it and keeps working PR-only.
+- Deploys are manual by default: `deploy <env>` asks for confirmation (red for production-like names) and
+  production can additionally require approval in the GitHub environment.

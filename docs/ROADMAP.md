@@ -8,9 +8,9 @@
 | v0.2.1 | Engine fixes: SHA-pinned actions, Windows shims, Yarn/Go/Python CI fixes, unstage on cancel |
 | v0.3.0 | Engine split: `gitpilot-core` library (Ui trait, typed results/errors) + `gitpilot-cli`; behaviour unchanged |
 | v0.4.0 | Desktop app MVP (Tauri 2) on `gitpilot-core`: account, projects + CI badge, push with review/gates, security, actions; core: `Ui: Send + Sync`, streamed child output, Docker engine-down status, editor module |
-| v0.5.0 | Create & import: bundled templates (rust, node-ts, python, static, docker) + pinned create-next-app; import with read-only health report and onboarding PR (`gitpilot/setup`, checks, merge when green); managed workflow marker + hash (re-sync/eject); login requests the `workflow` scope, MissingScope pre-check; app session auth cache, single fetch in sync |
+| v0.5.0 | Create & import: bundled templates (rust, node-ts, python, static, docker) + pinned create-next-app; import with read-only health report and onboarding PR (`gitpilot/setup`, checks, merge when green); managed workflow marker + hash (re-sync/eject); login requests the `workflow` scope, MissingScope pre-check; app session auth cache, single fetch in sync; servers + deploy environments (runner/ssh, confirm-only deploys, rollback); branches + PRs (`develop`, feature squash, release merge, merge when green); security-only pipeline for folders with nothing to build |
 | v0.6.0 | Customisable pipelines (gitpilot.toml schema v2) |
-| v0.7.0 | Deployment hardening: deploy history screen, manual rollback button, multi-server environments, org-level runners (connect server + environments + automatic rollback were pulled into v0.5.0) |
+| v0.7.0 | Deployment hardening: deploy history screen, manual rollback button, multi-server environments, org-level runners (connect server + environments + automatic rollback, branches/PRs were pulled into v0.5.0) |
 | v1.0 | Signed installers, auto-update, docs |
 
 ## What is in v0.1.0 source

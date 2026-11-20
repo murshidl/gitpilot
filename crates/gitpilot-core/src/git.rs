@@ -165,9 +165,22 @@ fn push_checked(ui: &dyn Ui, path: &Path, fetched: bool) -> Result<Pushed> {
             );
         }
     }
-    // Secret-scan exactly the commits that are about to leave this machine.
-    let range = format!("{remote_ref}..HEAD");
-    let history_scanned = scan::gate_history(ui, path, remote_exists.then_some(range.as_str()))?;
+    // Secret-scan exactly the commits that are about to leave this machine. A branch new
+    // to GitHub is compared with the default branch there (its history is already on
+    // GitHub), so only its own commits are scanned; a brand-new repository scans all.
+    let range = if remote_exists {
+        Some(format!("{remote_ref}..HEAD"))
+    } else {
+        origin_default_branch(path)
+            .or_else(|| Some("main".to_owned()))
+            .map(|b| format!("refs/remotes/origin/{b}"))
+            .filter(|r| {
+                process::succeeded("git", &["show-ref", "--verify", "--quiet", r], Some(path))
+                    .unwrap_or(false)
+            })
+            .map(|r| format!("{r}..HEAD"))
+    };
+    let history_scanned = scan::gate_history(ui, path, range.as_deref())?;
     let label = format!("git push -u origin {branch}");
     ui.step_started(StepKind::Push, &label);
     let result = git_visible(ui, &["push", "-u", "origin", &branch], path);

@@ -261,6 +261,7 @@ fn env_add_runner_method_updates_project_and_github_environment() {
             auto_deploy: true,
             approval: false,
             health_url: Some("http://127.0.0.1:8000/health".into()),
+            branch: None,
         },
     )
     .unwrap();
@@ -300,6 +301,7 @@ fn env_add_ssh_method_stores_key_in_github_and_deletes_it_locally() {
             auto_deploy: false,
             approval: true,
             health_url: None,
+            branch: None,
         },
     )
     .unwrap();
@@ -360,6 +362,7 @@ fn private_repo_without_environments_falls_back_to_suffixed_secrets() {
             auto_deploy: true,
             approval: true,
             health_url: None,
+            branch: None,
         },
     )
     .unwrap();

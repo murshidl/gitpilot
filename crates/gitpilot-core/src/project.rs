@@ -22,6 +22,9 @@ pub enum ProjectKind {
     Dotnet,
     Static,
     Docker,
+    /// Nothing to build (documents, design files): security-only pipeline. Never
+    /// detected automatically; chosen by import / pipeline init for unknown folders.
+    Other,
 }
 
 impl std::fmt::Display for ProjectKind {
@@ -34,6 +37,7 @@ impl std::fmt::Display for ProjectKind {
             Self::Dotnet => ".NET",
             Self::Static => "Static HTML",
             Self::Docker => "Docker",
+            Self::Other => "Other (security scan only)",
         };
         write!(f, "{name}")
     }
@@ -138,6 +142,28 @@ pub fn register(path: &Path) -> Result<(String, PathBuf)> {
         .insert(name.to_owned(), path.clone());
     config::save(&app)?;
     Ok((name.to_owned(), path))
+}
+
+/// Forget a registered project (the folder itself is not touched). Accepts the
+/// registered name or its path.
+pub fn unregister(name_or_path: &str) -> Result<String> {
+    let mut app = config::load()?;
+    let wanted = dunce::canonicalize(name_or_path).ok();
+    let key = app
+        .registered_projects
+        .iter()
+        .find(|(name, path)| {
+            name.as_str() == name_or_path
+                || wanted
+                    .as_ref()
+                    .is_some_and(|w| dunce::canonicalize(path).ok().as_ref() == Some(w))
+                || path.to_string_lossy() == name_or_path
+        })
+        .map(|(name, _)| name.clone())
+        .with_context(|| format!("{name_or_path} is not a registered project"))?;
+    app.registered_projects.remove(&key);
+    config::save(&app)?;
+    Ok(key)
 }
 
 pub fn all() -> Result<BTreeMap<String, PathBuf>> {

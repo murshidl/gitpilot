@@ -5,6 +5,7 @@ import { CancelButton, useOperation } from "./components";
 import { confirmIsDangerous } from "./logic";
 import Account from "./screens/Account";
 import Actions from "./screens/Actions";
+import Branches from "./screens/Branches";
 import Deploy from "./screens/Deploy";
 import Servers from "./screens/Servers";
 import ImportProject from "./screens/ImportProject";
@@ -15,11 +16,12 @@ import Push from "./screens/Push";
 import Security from "./screens/Security";
 import type { AppInfo, AuthStatus, CommandError, ConfirmRequest, EngineEvent, ProjectRow } from "./types";
 
-type Page = "account" | "projects" | "new" | "import" | "servers" | "overview" | "push" | "security" | "actions" | "deploy";
+type Page = "account" | "projects" | "new" | "import" | "servers" | "overview" | "push" | "security" | "actions" | "branches" | "deploy";
 
 const PROJECT_PAGES: [Page, string][] = [
   ["overview", "Overview"],
   ["push", "Push & Sync"],
+  ["branches", "Branches & PRs"],
   ["security", "Security"],
   ["actions", "Actions"],
   ["deploy", "Deploy"],
@@ -241,6 +243,9 @@ export default function App() {
               </div>
               <div className={shown("actions")}>
                 <Actions project={p} warmSince={warmSince} active={current && page === "actions"} />
+              </div>
+              <div className={shown("branches")}>
+                <Branches project={p} active={current && page === "branches"} onGoto={(target) => setPage(target)} />
               </div>
               <div className={shown("deploy")}>
                 <Deploy

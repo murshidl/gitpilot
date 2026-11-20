@@ -127,6 +127,15 @@ gitpilot deploy production --path /path/to/project
 
 Self-hosted runners can execute code with access to the machine, Docker and its network. Do not run untrusted pull requests on deployment runners. CI uses GitHub-hosted runners; deploy jobs run only after CI, and do not check out PR code on those servers. Pin external actions or use GitHub workflow lockfiles before production and restrict who can edit workflow YAML.
 
+## B2. Environments, branches and releases (v0.5.0)
+
+Prefer `gitpilot server add` + `gitpilot env add` over the hand-edited `[deploy.*]` targets above: GitPilot
+connects the server (runner or restricted deploy key) and generates one deploy job per environment.
+
+- `feature/*` -> PR into `develop` (squash) -> `gitpilot deploy uat` (UAT tracks `develop`).
+- `develop` -> release PR into `main` (merge commit) -> `gitpilot deploy prod` (red confirm + GitHub approval).
+- Environments deploy only when you run `deploy` and confirm, unless created with `--auto`.
+
 ## C. Observability and future work
 
 `gh run list` and `gh run watch` give remote job status/logs. Full metrics dashboards, release artifact retention, canary traffic shifting, automatic rollback, Jenkins-like job scheduling and K8s target adapters are **not yet implemented**. See [ROADMAP.md](ROADMAP.md).

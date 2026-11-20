@@ -134,6 +134,7 @@ fn request(name: &str, template: Template) -> NewProjectRequest {
         visibility: Visibility::Private,
         publish: false,
         yes: false,
+        develop: false,
     }
 }
 

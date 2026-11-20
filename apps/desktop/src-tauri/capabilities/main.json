@@ -52,6 +52,16 @@
     "allow-env-list",
     "allow-env-add",
     "allow-env-remove",
-    "allow-deploy-env"
+    "allow-deploy-env",
+    "allow-project-remove",
+    "allow-branches-list",
+    "allow-branches-fetch",
+    "allow-branch-create",
+    "allow-branch-switch",
+    "allow-branch-push",
+    "allow-develop-setup",
+    "allow-prs-list",
+    "allow-pr-open",
+    "allow-pr-merge-branch"
   ]
 }

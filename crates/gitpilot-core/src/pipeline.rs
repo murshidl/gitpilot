@@ -194,8 +194,9 @@ fn steps(project: &Path, kind: ProjectKind) -> Result<Vec<Step>> {
                 &["build", "-t", "gitpilot-local", "."],
             ));
         }
-        ProjectKind::Static => {
-            // Checked inside run_local; the GitHub Actions job checks index.html too.
+        ProjectKind::Static | ProjectKind::Other => {
+            // Static: checked inside run_local and by the workflow (index.html).
+            // Other: nothing to build; the workflow runs the security job.
         }
     }
     Ok(jobs)
@@ -263,7 +264,7 @@ fn setup_action(kind: ProjectKind) -> Option<&'static str> {
         ProjectKind::Python => Some(SETUP_PYTHON),
         ProjectKind::Go => Some(SETUP_GO),
         ProjectKind::Dotnet => Some(SETUP_DOTNET),
-        ProjectKind::Rust | ProjectKind::Static | ProjectKind::Docker => None,
+        ProjectKind::Rust | ProjectKind::Static | ProjectKind::Docker | ProjectKind::Other => None,
     }
 }
 
@@ -512,6 +513,14 @@ fn check_settings(settings: &PipelineConfig) -> Result<()> {
     if !safe_ci_identity(&settings.default_branch) {
         bail!("Unsafe branch name in gitpilot.toml");
     }
+    if !settings.integration_branch.is_empty() && !safe_ci_identity(&settings.integration_branch) {
+        bail!("Unsafe integration_branch in gitpilot.toml");
+    }
+    for env in &settings.environments {
+        if !env.branch.is_empty() && !safe_ci_identity(&env.branch) {
+            bail!("Unsafe branch for environment {}", env.name);
+        }
+    }
     settings.security.validate()?;
     let mut names = std::collections::BTreeSet::new();
     for env in &settings.environments {
@@ -527,12 +536,14 @@ fn check_settings(settings: &PipelineConfig) -> Result<()> {
 /// from the detected one.
 pub fn generate(ui: &dyn Ui, project: &Path, settings: &PipelineConfig) -> Result<String> {
     check_settings(settings)?;
-    let detected = project::detect(project)?;
-    if detected != settings.kind {
-        ui.warn(format!(
-            "configured kind {} differs from detected {}",
-            settings.kind, detected
-        ));
+    if settings.kind != ProjectKind::Other {
+        let detected = project::detect(project)?;
+        if detected != settings.kind {
+            ui.warn(format!(
+                "configured kind {} differs from detected {}",
+                settings.kind, detected
+            ));
+        }
     }
     generate_yaml(project, settings)
 }
@@ -540,7 +551,9 @@ pub fn generate(ui: &dyn Ui, project: &Path, settings: &PipelineConfig) -> Resul
 /// Generate the GitHub Actions workflow for `settings` (pure; see [`generate`]).
 pub fn generate_yaml(project: &Path, settings: &PipelineConfig) -> Result<String> {
     check_settings(settings)?;
-    project::detect(project)?;
+    if settings.kind != ProjectKind::Other {
+        project::detect(project)?;
+    }
     let security = &settings.security;
     let branch = &settings.default_branch;
     let mut yaml = String::new();
@@ -550,6 +563,9 @@ pub fn generate_yaml(project: &Path, settings: &PipelineConfig) -> Result<String
     yaml.push_str("name: GitPilot CI/CD\n\n");
     yaml.push_str("on:\n  push:\n    branches:\n");
     yaml.push_str(&format!("      - '{branch}'\n"));
+    if !settings.integration_branch.is_empty() && settings.integration_branch != *branch {
+        yaml.push_str(&format!("      - '{}'\n", settings.integration_branch));
+    }
     yaml.push_str("  pull_request:\n");
     if security.enabled && security.schedule {
         yaml.push_str(
@@ -581,6 +597,8 @@ pub fn generate_yaml(project: &Path, settings: &PipelineConfig) -> Result<String
     }
     if settings.kind == ProjectKind::Static {
         yaml.push_str("      - name: Check HTML entry point\n        run: test -f index.html\n");
+    } else if settings.kind == ProjectKind::Other {
+        yaml.push_str("      - name: Nothing to build\n        run: echo 'No build for this repository; the security job scans it.'\n");
     } else {
         for step in steps(project, settings.kind)? {
             yaml.push_str(&format!(

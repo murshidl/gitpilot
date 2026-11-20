@@ -472,20 +472,54 @@ pub async fn project_detail(path: String) -> CmdResult<ProjectDetail> {
     .await
 }
 
-/// Latest Actions run (CI badge). `None` when the repository has no runs.
+/// CI badge state of a project.
+#[derive(Debug, Serialize)]
+pub struct CiState {
+    /// origin is a github.com repository.
+    pub on_github: bool,
+    /// The checkout has at least one `.github/workflows/*.yml`.
+    pub has_workflow: bool,
+    /// Latest Actions run (any workflow).
+    pub run: Option<RunSummary>,
+}
+
+pub fn has_workflow_files(path: &std::path::Path) -> bool {
+    std::fs::read_dir(path.join(".github/workflows"))
+        .map(|d| {
+            d.flatten().any(|e| {
+                let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+                n.ends_with(".yml") || n.ends_with(".yaml")
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// CI badge: not on GitHub / no workflow / latest run.
 #[tauri::command]
-pub async fn project_ci(path: String) -> CmdResult<Option<RunSummary>> {
+pub async fn project_ci(path: String) -> CmdResult<CiState> {
     blocking(move || {
         let path = project(&path)?;
-        if git::origin(&path)
+        let on_github = git::origin(&path)
             .ok()
             .flatten()
             .and_then(|o| paths::github_web_url(&o))
-            .is_none()
-        {
-            return Ok(None);
+            .is_some()
+            || gitpilot_core::git::origin_config_url(&path)
+                .and_then(|o| paths::github_web_url(&o))
+                .is_some();
+        let has_workflow = has_workflow_files(&path);
+        if !on_github {
+            return Ok(CiState {
+                on_github,
+                has_workflow,
+                run: None,
+            });
         }
-        Ok(pipeline::runs(&path, 1)?.into_iter().next())
+        Ok(CiState {
+            on_github,
+            has_workflow,
+            run: pipeline::runs(&path, 1)?.into_iter().next(),
+        })
     })
     .await
 }
@@ -586,6 +620,7 @@ pub fn templates_list() -> Vec<TemplateInfo> {
 
 /// `project new --template` (folder created inside the workspace root).
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn project_new(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -594,6 +629,7 @@ pub async fn project_new(
     template: Template,
     visibility: Visibility,
     publish: bool,
+    develop: Option<bool>,
 ) -> CmdResult<NewProjectResult> {
     let state = state.inner().clone();
     let ui = state.ui(&app, &op_id)?;
@@ -611,6 +647,7 @@ pub async fn project_new(
                     publish,
                     // The publish step is confirmed in the wizard modal (PUBLIC separately).
                     yes: false,
+                    develop: develop.unwrap_or(false) && publish,
                 },
             ),
         )
@@ -868,6 +905,7 @@ pub async fn env_add(
     auto_deploy: bool,
     approval: bool,
     health_url: Option<String>,
+    branch: Option<String>,
 ) -> CmdResult<gitpilot_core::deploy::EnvironmentResult> {
     let state = state.inner().clone();
     let ui = state.ui(&app, &op_id)?;
@@ -887,6 +925,7 @@ pub async fn env_add(
                     auto_deploy,
                     approval,
                     health_url: health_url.filter(|u| !u.trim().is_empty()),
+                    branch: branch.filter(|b| !b.trim().is_empty()),
                 },
             ),
         )
@@ -931,6 +970,176 @@ pub async fn deploy_env(
         let path = project(&path)?;
         let _guard = state.begin(&path_key(&path))?;
         finish(&ui, gitpilot_core::deploy::deploy(&ui, &path, &name))
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ branches + PRs
+
+use gitpilot_core::branches;
+
+/// Forget a registered project (the folder is untouched).
+#[tauri::command]
+pub async fn project_remove(path: String) -> CmdResult<String> {
+    blocking(move || {
+        let path = project(&path)?;
+        project::unregister(&path.display().to_string()).map_err(invalid)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn branches_list(path: String) -> CmdResult<branches::BranchList> {
+    blocking(move || {
+        let path = project(&path)?;
+        Ok(branches::list(&path)?)
+    })
+    .await
+}
+
+/// Fetch from origin, then list (fresh GitHub state).
+#[tauri::command]
+pub async fn branches_fetch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+) -> CmdResult<branches::BranchList> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(
+            &ui,
+            branches::fetch(&ui, &path).and_then(|()| branches::list(&path)),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn branch_create(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+    name: String,
+    from: Option<String>,
+    push: bool,
+) -> CmdResult<branches::BranchInfo> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    branches::valid_branch_name(name.trim()).map_err(invalid)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        let from = from.filter(|f| !f.trim().is_empty());
+        finish(
+            &ui,
+            branches::create(&ui, &path, name.trim(), from.as_deref(), push),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn branch_switch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+    name: String,
+) -> CmdResult<()> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    branches::valid_branch_name(&name).map_err(invalid)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(&ui, branches::switch(&ui, &path, &name))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn branch_push(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+) -> CmdResult<String> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(&ui, branches::push_branch(&ui, &path)).map(|p| p.branch)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn develop_setup(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+) -> CmdResult<branches::DevelopSetup> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(&ui, branches::setup_develop(&ui, &path))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn prs_list(path: String) -> CmdResult<Vec<PrInfo>> {
+    blocking(move || {
+        let path = project(&path)?;
+        Ok(branches::list_prs(&path)?)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn pr_open(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+    base: String,
+    title: Option<String>,
+) -> CmdResult<PrInfo> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    branches::valid_branch_name(&base).map_err(invalid)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(&ui, branches::open_pr(&ui, &path, &base, title.as_deref()))
+    })
+    .await
+}
+
+/// Merge any PR of the project when its checks are green (always asks).
+#[tauri::command]
+pub async fn pr_merge_branch(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+    number: u64,
+) -> CmdResult<branches::MergeOutcome> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(&ui, branches::merge_pr(&ui, &path, number))
     })
     .await
 }

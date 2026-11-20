@@ -115,6 +115,16 @@ pub enum Commands {
         #[arg(long)]
         path: Option<PathBuf>,
     },
+    /// Create, switch and push branches; set up develop
+    Branch {
+        #[command(subcommand)]
+        action: BranchAction,
+    },
+    /// Pull requests: open, list, merge when checks are green
+    Pr {
+        #[command(subcommand)]
+        action: PrAction,
+    },
     /// Connect servers for deployments (stored on this PC; SSH key login, no passwords)
     Server {
         #[command(subcommand)]
@@ -191,6 +201,14 @@ pub enum ProjectAction {
         /// Open the new project in VS Code / Cursor
         #[arg(long, requires = "template")]
         open: bool,
+        /// Also create the develop branch (CI on it, UAT deploys from it) and protect main
+        #[arg(long, requires = "template")]
+        develop: bool,
+    },
+    /// Forget a registered project (the folder is not touched)
+    Remove {
+        /// Registered name or folder path
+        project: String,
     },
     /// Onboard an existing project: health report, then GitPilot setup via a pull request
     /// (branch gitpilot/setup; the default branch is never pushed)
@@ -354,6 +372,10 @@ pub enum EnvAction {
         /// Health check URL, called on the server after the containers start
         #[arg(long)]
         health_url: Option<String>,
+        /// Branch deployed here (default: develop for non-production names when the
+        /// project has develop, else main)
+        #[arg(long)]
+        branch: Option<String>,
         #[arg(long)]
         path: Option<PathBuf>,
     },
@@ -365,6 +387,67 @@ pub enum EnvAction {
     /// Remove an environment from gitpilot.toml and the workflow
     Remove {
         name: String,
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BranchAction {
+    /// Branches here and on GitHub (fetches first)
+    List {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Create a branch (from the current one or --from), switch to it and push it
+    New {
+        name: String,
+        #[arg(long)]
+        from: Option<String>,
+        /// Keep it local (push later with gitpilot branch push)
+        #[arg(long)]
+        no_push: bool,
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Switch to a branch (a GitHub-only branch is checked out tracking origin)
+    Switch {
+        name: String,
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Push the current branch to origin (secret gate, never force)
+    Push {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Create develop from main, run CI on it, protect main (pull requests only)
+    SetupDevelop {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PrAction {
+    /// Open pull requests with their checks
+    List {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Open a PR from the current branch (pushes it first)
+    Open {
+        /// Target branch (develop for features, main for a release)
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Merge when every check is green (asks; release = merge commit, features = squash)
+    Merge {
+        number: u64,
         #[arg(long)]
         path: Option<PathBuf>,
     },

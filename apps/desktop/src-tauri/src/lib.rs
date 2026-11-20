@@ -57,6 +57,16 @@ pub fn run() {
             commands::env_add,
             commands::env_remove,
             commands::deploy_env,
+            commands::project_remove,
+            commands::branches_list,
+            commands::branches_fetch,
+            commands::branch_create,
+            commands::branch_switch,
+            commands::branch_push,
+            commands::develop_setup,
+            commands::prs_list,
+            commands::pr_open,
+            commands::pr_merge_branch,
         ])
         .run(tauri::generate_context!())
         .expect("error while running GitPilot");

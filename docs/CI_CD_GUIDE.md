@@ -29,6 +29,26 @@ gitpilot sync --path /path/to/existing-project
 
 If the GitHub repository already has a README, `gitpilot sync` may reject **unrelated Git histories**; this is intentional. Resolve the merge manually with Git and then push again; do not force push.
 
+### Apps that need a database or a secret to build (`[ci]`, v0.5.0)
+
+Some apps read their database or require a secret while `next build` runs (Prisma + cached pages, env
+validation with zod). GitPilot detects Prisma on PostgreSQL and `*SECRET*` keys in `.env.example`, and
+records it in `gitpilot.toml` (older files: on the next `gitpilot pipeline resync`):
+
+```toml
+[ci]
+database = "postgres"                     # throwaway Postgres service, deleted with the job
+database_env = ["DATABASE_URL", "DIRECT_URL"]
+before_build = ["npx prisma generate", "npx prisma migrate deploy"]
+random_env = ["AUTH_SECRET"]              # fresh random value every run, never stored
+
+[ci.env]                                  # plain, NON-secret build values (visible in the workflow)
+[ci.secrets]                              # VARIABLE = "GITHUB_SECRET_NAME"
+```
+
+Edit it, then `gitpilot pipeline resync` and push. The CI database is empty (migrations only) and has no
+password (trust auth inside the job), so no credentials appear in the workflow.
+
 ### Technology conventions
 
 Rust: `cargo fmt`, `cargo clippy`, `cargo test`, release build. Committed `Cargo.lock` is used with `--locked`; without it, normal dependency resolution is permitted.

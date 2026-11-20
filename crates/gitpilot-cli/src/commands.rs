@@ -145,12 +145,21 @@ pub fn project_import(
     yes: bool,
     dry_run: bool,
     public: bool,
+    fix_gitignore: bool,
 ) -> Result<()> {
+    if fix_gitignore {
+        let added = import::add_gitignore_rules(path)?;
+        if added.is_empty() {
+            println!(".gitignore already has GitPilot's baseline rules.");
+        } else {
+            println!("Added to .gitignore: {}", added.join(" "));
+        }
+    }
     let report = import::analyze(path)?;
     terminal::print_health(&report);
     if report.blocking {
         anyhow::bail!(
-            "Import blocked: fix the FAIL items above, then run gitpilot project import again."
+            "Import blocked: fix the FAIL items above (.env files not ignored: add --fix-gitignore), then run gitpilot project import again."
         );
     }
     let proposal = import::propose(UI, path, mode)?;

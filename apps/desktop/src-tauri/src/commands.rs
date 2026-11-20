@@ -712,6 +712,16 @@ pub async fn import_analyze(path: String) -> CmdResult<HealthReport> {
     .await
 }
 
+/// Appends GitPilot's missing baseline rules to the project's `.gitignore`; returns them.
+#[tauri::command]
+pub async fn import_fix_gitignore(path: String) -> CmdResult<Vec<String>> {
+    blocking(move || {
+        let path = project(&path)?;
+        Ok(import::add_gitignore_rules(&path)?)
+    })
+    .await
+}
+
 /// Files GitPilot would write (resolves action pins with gh; writes nothing).
 #[tauri::command]
 pub async fn import_preview(path: String, mode: CiMode) -> CmdResult<Proposal> {
@@ -731,6 +741,7 @@ pub async fn import_apply(
     op_id: String,
     path: String,
     mode: CiMode,
+    visibility: Option<Visibility>,
 ) -> CmdResult<ImportOutcome> {
     let state = state.inner().clone();
     let ui = state.ui(&app, &op_id)?;
@@ -744,7 +755,9 @@ pub async fn import_apply(
                 &ImportRequest {
                     path,
                     mode,
-                    visibility: Some(Visibility::Private),
+                    // Only used by the publish route (folder not on GitHub yet); PUBLIC
+                    // gets its own red confirmation from the engine.
+                    visibility: Some(visibility.unwrap_or(Visibility::Private)),
                     // Confirmed in the app's modal with the staged-file list.
                     yes: false,
                 },

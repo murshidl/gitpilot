@@ -60,9 +60,15 @@ fn run() -> Result<()> {
                 yes_pr,
                 dry_run,
                 public,
-            } => {
-                commands::project_import(&util::project_path(path)?, mode, yes_pr, dry_run, public)?
-            }
+                fix_gitignore,
+            } => commands::project_import(
+                &util::project_path(path)?,
+                mode,
+                yes_pr,
+                dry_run,
+                public,
+                fix_gitignore,
+            )?,
             ProjectAction::Pr {
                 path,
                 number,

@@ -227,6 +227,9 @@ pub enum ProjectAction {
         /// Folder without git/origin: publish as PUBLIC (default private; asks separately)
         #[arg(long)]
         public: bool,
+        /// First add GitPilot's missing .gitignore rules (.env, keys, build output)
+        #[arg(long)]
+        fix_gitignore: bool,
     },
     /// Show GitPilot's setup pull request and its checks; --merge squash-merges it when green
     Pr {

@@ -14,7 +14,28 @@ import Overview from "./screens/Overview";
 import Projects from "./screens/Projects";
 import Push from "./screens/Push";
 import Security from "./screens/Security";
-import type { AppInfo, AuthStatus, CommandError, ConfirmRequest, EngineEvent, ProjectRow } from "./types";
+import type { AppInfo, AuthStatus, CiState, CommandError, ConfirmRequest, EngineEvent, ProjectRow } from "./types";
+
+/** Shown instead of GitHub-only screens for a folder that is not on GitHub yet. */
+function NotOnGitHub({ project, onPublish }: { project: ProjectRow; onPublish: () => void }) {
+  return (
+    <section>
+      <div className="card" data-testid="not-on-github">
+        <h3>{project.name} is not on GitHub yet</h3>
+        <p className="muted">
+          This folder has no GitHub repository linked, so there are no Actions runs, branches or pull requests to show.
+          Publish it first: GitPilot checks it, adds its CI setup, commits through the secret gate and creates the
+          repository, private or public, your choice.
+        </p>
+        <div className="actions">
+          <button className="primary" onClick={onPublish}>
+            Publish to GitHub…
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
 
 type Page = "account" | "projects" | "new" | "import" | "servers" | "overview" | "push" | "security" | "actions" | "branches" | "deploy";
 
@@ -40,6 +61,7 @@ export default function App() {
   // Every project opened this session stays mounted (hidden), so a running push/scan
   // keeps its progress when you switch to another project and back.
   const [visited, setVisited] = useState<ProjectRow[]>([]);
+  const [ci, setCi] = useState<Record<string, CiState>>({});
   const [confirms, setConfirms] = useState<ConfirmRequest[]>([]);
   const [warmSince, setWarmSince] = useState(0);
   const staged = useRef<Record<string, string[]>>({});
@@ -107,7 +129,19 @@ export default function App() {
     api.answer(request.id, accepted).catch(() => undefined);
   };
 
+  const loadCi = (path: string) =>
+    api
+      .ci(path)
+      .then((state) => setCi((c) => ({ ...c, [path]: state })))
+      .catch(() => undefined);
+
+  const publishProject = (p: ProjectRow) => {
+    setPage("import");
+    window.dispatchEvent(new CustomEvent("gitpilot:import", { detail: p }));
+  };
+
   const select = (p: ProjectRow) => {
+    loadCi(p.path);
     setSelected(p);
     setVisited((v) => (v.some((x) => x.path === p.path) ? v : [...v, p]));
     setPage("overview");
@@ -230,30 +264,49 @@ export default function App() {
         {visited.map((p) => {
           const current = selected?.path === p.path;
           const shown = (x: Page) => (current && page === x ? undefined : "hidden");
+          // Unknown (still loading) counts as on GitHub, so nothing flickers for normal projects.
+          const offline = ci[p.path]?.on_github === false;
+          const notOnGitHub = <NotOnGitHub project={p} onPublish={() => publishProject(p)} />;
           return (
             <div key={p.path} data-project={p.path}>
               <div className={shown("overview")}>
+                {offline && (
+                  <div className="banner info" data-testid="publish-banner">
+                    Not on GitHub yet.{" "}
+                    <button className="small primary" onClick={() => publishProject(p)}>
+                      Publish to GitHub…
+                    </button>
+                  </div>
+                )}
                 <Overview project={p} info={info} active={current && page === "overview"} />
               </div>
               <div className={shown("push")}>
-                <Push project={p} active={current && page === "push"} onPushed={() => setWarmSince(Date.now())} />
+                {offline ? notOnGitHub : <Push project={p} active={current && page === "push"} onPushed={() => setWarmSince(Date.now())} />}
               </div>
               <div className={shown("security")}>
                 <Security project={p} />
               </div>
               <div className={shown("actions")}>
-                <Actions project={p} warmSince={warmSince} active={current && page === "actions"} />
+                {offline ? notOnGitHub : <Actions project={p} warmSince={warmSince} active={current && page === "actions"} />}
               </div>
               <div className={shown("branches")}>
-                <Branches project={p} active={current && page === "branches"} onGoto={(target) => setPage(target)} />
+                {offline ? (
+                  notOnGitHub
+                ) : (
+                  <Branches project={p} active={current && page === "branches"} onGoto={(target) => setPage(target)} />
+                )}
               </div>
               <div className={shown("deploy")}>
-                <Deploy
-                  project={p}
-                  active={current && page === "deploy"}
-                  onDeployed={() => setWarmSince(Date.now())}
-                  onGoto={(target) => setPage(target)}
-                />
+                {offline ? (
+                  notOnGitHub
+                ) : (
+                  <Deploy
+                    project={p}
+                    active={current && page === "deploy"}
+                    onDeployed={() => setWarmSince(Date.now())}
+                    onGoto={(target) => setPage(target)}
+                  />
+                )}
               </div>
             </div>
           );

@@ -121,6 +121,10 @@ pub struct PipelineConfig {
     pub actions: BTreeMap<String, String>,
     pub security: SecuritySettings,
     pub deploy: DeploySettings,
+    /// What the `ci` job needs to build: a throwaway database, setup commands, build-time
+    /// values. `None` (older files): detected on the next `pipeline resync`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ci: Option<CiSettings>,
     /// Named deploy environments on connected servers (`gitpilot env add`). When any
     /// exist they replace the fixed staging/production jobs of `[deploy]`.
     pub environments: Vec<EnvironmentConfig>,
@@ -257,8 +261,87 @@ impl Default for PipelineConfig {
             actions: BTreeMap::new(),
             security: SecuritySettings::default(),
             deploy: DeploySettings::default(),
+            ci: None,
             environments: Vec::new(),
         }
+    }
+}
+
+/// Extra things the `ci` job needs (apps that read a database or a secret while building).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CiSettings {
+    /// Throwaway database service for the job, deleted when it ends: "" (none) or "postgres".
+    pub database: String,
+    /// Variables that receive the throwaway database URL (e.g. DATABASE_URL, DIRECT_URL).
+    pub database_env: Vec<String>,
+    /// Commands run after installing dependencies, before lint/build (e.g. migrations).
+    pub before_build: Vec<String>,
+    /// Variables set to a fresh random value in every run (apps that refuse to build
+    /// without e.g. AUTH_SECRET). Never stored anywhere.
+    pub random_env: Vec<String>,
+    /// Plain, NON-secret build-time values. They are visible in the workflow file.
+    pub env: BTreeMap<String, String>,
+    /// Build-time values from GitHub Actions secrets: VARIABLE = "SECRET_NAME".
+    pub secrets: BTreeMap<String, String>,
+}
+
+pub const CI_DATABASES: &[&str] = &["", "postgres"];
+
+fn env_name_ok(name: &str) -> bool {
+    let mut chars = name.chars();
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && name.len() <= 100
+        && !name.to_ascii_uppercase().starts_with("GITHUB_")
+}
+
+fn ci_text_ok(value: &str) -> bool {
+    value.len() <= 500
+        && !value.contains("${{")
+        && value.chars().all(|c| c == ' ' || (c.is_ascii_graphic()))
+}
+
+impl CiSettings {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    /// Values are written into the generated workflow, so they are restricted.
+    pub fn validate(&self) -> Result<()> {
+        if !CI_DATABASES.contains(&self.database.as_str()) {
+            bail!(
+                "[ci] database must be \"\" or \"postgres\" (got {:?})",
+                self.database
+            );
+        }
+        if !self.database.is_empty() && self.database_env.is_empty() {
+            bail!(
+                "[ci] database_env is empty: name the variable(s) for the database URL, e.g. [\"DATABASE_URL\"]"
+            );
+        }
+        let names = self
+            .database_env
+            .iter()
+            .chain(&self.random_env)
+            .chain(self.env.keys())
+            .chain(self.secrets.keys())
+            .chain(self.secrets.values());
+        for name in names {
+            if !env_name_ok(name) {
+                bail!(
+                    "[ci] invalid variable or secret name: {name:?} (letters, digits, _; not GITHUB_*)"
+                );
+            }
+        }
+        for value in self.env.values().chain(&self.before_build) {
+            if !ci_text_ok(value) || value.trim().is_empty() {
+                bail!(
+                    "[ci] invalid value or command: {value:?} (one line, printable ASCII, no ${{{{ }}}})"
+                );
+            }
+        }
+        Ok(())
     }
 }
 

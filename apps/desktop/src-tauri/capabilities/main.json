@@ -38,6 +38,7 @@
     "allow-project-new",
     "allow-project-clone",
     "allow-import-analyze",
+    "allow-import-fix-gitignore",
     "allow-import-preview",
     "allow-import-apply",
     "allow-pr-status",

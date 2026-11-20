@@ -42,6 +42,7 @@ pub fn run() {
             commands::project_new,
             commands::project_clone,
             commands::import_analyze,
+            commands::import_fix_gitignore,
             commands::import_preview,
             commands::import_apply,
             commands::pr_status,

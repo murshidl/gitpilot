@@ -27,6 +27,7 @@ const COMMANDS: &[&str] = &[
     "project_new",
     "project_clone",
     "import_analyze",
+    "import_fix_gitignore",
     "import_preview",
     "import_apply",
     "pr_status",

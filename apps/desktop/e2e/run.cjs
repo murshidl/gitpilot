@@ -245,7 +245,7 @@ async function main() {
       assert(await page.isDisabled("text=Next: CI mode"), "✗ disables Next/Apply");
       await page.waitForSelector(".check-fail:has-text('.env.production')");
       await page.screenshot({ path: path.join(SHOTS, "import-blocked.png") });
-      await page.click("text=Re-analyze");
+      await page.click("button:text-is('Re-analyze')");
       await page.waitForSelector("text=No tests found");
       await page.click("text=Next: CI mode");
       await page.waitForSelector("[data-testid=proposal] >> text=+ .github/workflows/gitpilot.yml");
@@ -500,6 +500,70 @@ async function main() {
       await page.click("text=Open pull request");
       await page.waitForSelector("[data-testid=pr-8] >> text=Release");
       await page.screenshot({ path: path.join(SHOTS, "branches-release.png") });
+      await page.close();
+    });
+
+    console.log("Folder not on GitHub");
+    await check("Actions shows 'not on GitHub' (no git error) -> Publish -> .env fix -> choose Public -> red confirm", async () => {
+      const page = await newPage(browser);
+      await page.evaluate(() => {
+        const H = window.__mock.handlers;
+        const gla = { label: "registered/graphic-land-arts", group: "registered", name: "graphic-land-arts", path: "C:\\Work\\graphic-land-arts", kind: "node", kind_label: "Node.js / web" };
+        window.__projects = [...window.__projects, gla];
+        const base = H.project_ci;
+        H.project_ci = async (a) => (a.path === gla.path ? { on_github: false, has_workflow: false, run: null } : base(a));
+        H.runs_list = async (a) => {
+          if (a.path === gla.path) throw { kind: "other", message: "Not a Git repository. Run 'gitpilot publish' first" };
+          return [];
+        };
+        let fixed = false;
+        H.import_fix_gitignore = async () => {
+          fixed = true;
+          return [".env", ".env.*", "!.env.example", "*.pem"];
+        };
+        H.import_analyze = async () => ({
+          path: gla.path, name: gla.name, technology: "node", technology_label: "Next.js (Node.js / web)", framework: "Next.js", package_manager: "npm", lockfile: "package-lock.json",
+          scripts: [], workflows: [], dockerfile: false, compose: [], monorepo: [], has_gitpilot_config: false, secret_findings: [],
+          git: { is_repo: false, nested: false, has_commits: false, branch: null, default_branch: null, origin: null, github_repo: null, dirty: [], ahead: 0, behind: 0 },
+          checks: [
+            { id: "no_git", level: "warn", title: "Not a Git repository", detail: null },
+            ...(fixed ? [] : [{ id: "tracked_env", level: "fail", title: "2 not ignored .env file(s): .env, .env.local", detail: "They would be uploaded" }]),
+          ],
+          gitignore_suggestions: fixed ? [] : [".env", ".env.*", "!.env.example", "*.pem"],
+          blocking: !fixed, route: "publish",
+        });
+        H.import_preview = async ({ mode }) => ({ mode, route: "publish", config_toml: "schema_version = 1\n", workflow_yaml: "# managed-by: gitpilot\n", writes: ["gitpilot.toml", ".github/workflows/gitpilot.yml"], deletions: [], branch: null, base: "main", pins: [], warnings: [] });
+        H.import_apply = async ({ opId, visibility }) => {
+          const yes = await window.__mock.confirm(opId, "public_repository", "Create a PUBLIC repository murshidl/graphic-land-arts? Anyone on the internet will be able to read it.");
+          if (!yes) throw { kind: "cancelled", message: "Cancelled: no changes published." };
+          return { route: "publish", result: { repository: `murshidl/graphic-land-arts (${visibility})` }, files: [] };
+        };
+      });
+      await page.click("button.nav:has-text('Projects')");
+      await page.click(".content > div:not(.hidden) button:text-is('Refresh')");
+      await page.click("td:has-text('graphic-land-arts')");
+      await page.waitForSelector("[data-testid=publish-banner]");
+      await page.click("button.nav:has-text('Actions')");
+      await page.waitForSelector("[data-testid=not-on-github]:visible");
+      assert(!(await page.isVisible("text=Not a Git repository")), "raw git error must not show");
+      await page.screenshot({ path: path.join(SHOTS, "not-on-github.png") });
+      await page.click("[data-testid=not-on-github]:visible button:has-text('Publish to GitHub')");
+      await page.waitForSelector("[data-testid=health-report]");
+      assert(await page.isDisabled("button:has-text('Next: CI mode')"), ".env not ignored blocks");
+      await page.screenshot({ path: path.join(SHOTS, "import-env-not-ignored.png") });
+      await page.click("text=Add rules to .gitignore and re-analyze");
+      await page.waitForSelector("[data-testid=gitignore-added] >> text=!.env.example");
+      await page.click("button:has-text('Next: CI mode'):not([disabled])");
+      await page.waitForSelector("[data-testid=visibility]");
+      assert(await page.isVisible("button:has-text('Publish as private repository')"), "private is the default");
+      await page.click("[data-testid=visibility] label:has-text('Public')");
+      await page.click("button:has-text('Publish as PUBLIC repository')");
+      await page.waitForSelector(".modal.danger-card >> text=PUBLIC");
+      await page.screenshot({ path: path.join(SHOTS, "publish-public-confirm.png") });
+      await page.click(".modal button.primary");
+      await page.waitForSelector("[data-testid=import-done] >> text=(public)");
+      const [apply] = await calls(page, "import_apply");
+      assert(apply.args.visibility === "public", JSON.stringify(apply.args));
       await page.close();
     });
   } finally {

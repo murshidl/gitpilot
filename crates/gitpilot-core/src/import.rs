@@ -652,7 +652,7 @@ pub fn analyze(path: &Path) -> Result<HealthReport> {
         checks.push(warn(
             "no_git",
             "Not a Git repository",
-            Some("Apply will run git init and publish it as a new PRIVATE GitHub repository (all files are reviewed first).".to_owned()),
+            Some("Apply will run git init and publish it as a new GitHub repository, private unless you choose public (all files are reviewed first).".to_owned()),
         ));
     } else {
         if !git.has_commits {
@@ -662,7 +662,7 @@ pub fn analyze(path: &Path) -> Result<HealthReport> {
             (None, _) => checks.push(warn(
                 "no_origin",
                 "No origin remote",
-                Some("Apply will publish it as a new PRIVATE GitHub repository.".to_owned()),
+                Some("Apply will publish it as a new GitHub repository, private unless you choose public.".to_owned()),
             )),
             (Some(origin), None) => checks.push(fail(
                 "origin_not_github",
@@ -708,7 +708,7 @@ pub fn analyze(path: &Path) -> Result<HealthReport> {
     let files = if git.is_repo {
         git::tracked_files(&path).unwrap_or_default()
     } else {
-        scan::project_files(&path)
+        would_commit(&path).unwrap_or_else(|| scan::project_files(&path))
     };
     let mut sensitive = Vec::new();
     let mut big = Vec::new();
@@ -725,7 +725,11 @@ pub fn analyze(path: &Path) -> Result<HealthReport> {
             }
         }
     }
-    let scope = if git.is_repo { "tracked" } else { "project" };
+    let scope = if git.is_repo {
+        "tracked"
+    } else {
+        "not ignored"
+    };
     let env_files: Vec<&String> = sensitive
         .iter()
         .filter(|f| {
@@ -738,10 +742,19 @@ pub fn analyze(path: &Path) -> Result<HealthReport> {
         })
         .collect();
     if !env_files.is_empty() {
+        let detail = if git.is_repo {
+            "Untrack them (git rm --cached), rotate their secrets and clean history before GitPilot sets up CI."
+        } else {
+            "They would be uploaded: .gitignore does not exclude them. Add GitPilot's .gitignore rules (keeps .env.example), then Re-analyze. Nothing is uploaded yet."
+        };
         checks.push(fail(
             "tracked_env",
-            format!("{} {scope} .env file(s): {}", env_files.len(), join_some(&env_files)),
-            Some("Untrack them (git rm --cached), rotate their secrets and clean history before GitPilot sets up CI.".to_owned()),
+            format!(
+                "{} {scope} .env file(s): {}",
+                env_files.len(),
+                join_some(&env_files)
+            ),
+            Some(detail.to_owned()),
         ));
     }
     let other_sensitive: Vec<&String> = sensitive
@@ -755,6 +768,25 @@ pub fn analyze(path: &Path) -> Result<HealthReport> {
             Some(
                 "Keys, certificates and credential files must not be in the repository.".to_owned(),
             ),
+        ));
+    }
+    // Typos of .env (".en", ".evn", "env") slip past .gitignore and the name screen.
+    let lookalikes: Vec<&String> = files
+        .iter()
+        .filter(|f| {
+            let name = f
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(f)
+                .to_ascii_lowercase();
+            ENV_LOOKALIKES.contains(&name.as_str())
+        })
+        .collect();
+    if !lookalikes.is_empty() {
+        checks.push(warn(
+            "env_lookalike",
+            format!("Possible misnamed .env file(s): {}", join_some(&lookalikes)),
+            Some("Check what is inside. If it holds settings or secrets, rename it to .env (ignored) or delete it.".to_owned()),
         ));
     }
     if sensitive.is_empty() {
@@ -872,6 +904,95 @@ fn join_some(items: &[&String]) -> String {
     text
 }
 
+/// Names that look like a mistyped `.env`.
+const ENV_LOOKALIKES: &[&str] = &[
+    ".en", ".ev", ".evn", ".nev", ".enb", ".emv", ".env_", ".env-", "env", "_env", "dotenv",
+    ".dotenv",
+];
+
+/// Files `git init` + `git add -A` would pick up in a folder that is not a repository yet
+/// (honours its `.gitignore` files and the user's global excludes). Uses a throw-away git
+/// directory outside the project, so the folder itself is not touched. `None` if git fails.
+fn would_commit(path: &Path) -> Option<Vec<String>> {
+    let tmp = tempfile::tempdir().ok()?;
+    let git_dir = tmp.path().join("probe.git");
+    let init = process::output(
+        "git",
+        &["init", "-q", "--bare", &git_dir.to_string_lossy()],
+        None,
+    )
+    .ok()?;
+    if !init.status.success() {
+        return None;
+    }
+    let out = process::output(
+        "git",
+        &[
+            "--git-dir",
+            &git_dir.to_string_lossy(),
+            "--work-tree",
+            &path.to_string_lossy(),
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ],
+        Some(path),
+    )
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(
+        out.stdout
+            .split(|b| *b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).to_string())
+            .collect(),
+    )
+}
+
+/// Appends the missing GitPilot baseline rules to `.gitignore` (created if missing; existing
+/// lines and line endings kept). `dist/` and `build/` are skipped when such a folder exists,
+/// because it may be source rather than build output. Returns the rules added.
+pub fn add_gitignore_rules(path: &Path) -> Result<Vec<String>> {
+    let path = util::project_path(Some(path.to_path_buf()))?;
+    let file = path.join(".gitignore");
+    let existing = fs::read_to_string(&file).unwrap_or_default();
+    let rules: Vec<String> = gitignore_suggestions(&path)
+        .into_iter()
+        .filter(|r| {
+            !(matches!(r.as_str(), "dist/" | "build/")
+                && path.join(r.trim_end_matches('/')).is_dir())
+        })
+        .collect();
+    if rules.is_empty() {
+        return Ok(rules);
+    }
+    let eol = if existing.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut text = existing.clone();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push_str(eol);
+    }
+    if !text.is_empty() {
+        text.push_str(eol);
+    }
+    text.push_str(
+        "# GitPilot baseline (added by GitPilot: keeps secrets and build output off GitHub)",
+    );
+    text.push_str(eol);
+    for rule in &rules {
+        text.push_str(rule);
+        text.push_str(eol);
+    }
+    fs::write(&file, text).with_context(|| format!("Could not write {}", file.display()))?;
+    Ok(rules)
+}
+
 /// Baseline rules missing from `.gitignore`.
 pub fn gitignore_suggestions(path: &Path) -> Vec<String> {
     let existing = fs::read_to_string(path.join(".gitignore")).unwrap_or_default();
@@ -921,6 +1042,7 @@ fn proposal_settings(path: &Path, base: &str) -> Result<PipelineConfig> {
         name,
         kind,
         default_branch: base.to_owned(),
+        ci: Some(pipeline::detect_ci(path, kind)),
         ..PipelineConfig::default()
     })
 }

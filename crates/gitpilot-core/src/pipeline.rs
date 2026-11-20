@@ -529,7 +529,134 @@ fn check_settings(settings: &PipelineConfig) -> Result<()> {
             bail!("Duplicate environment '{}' in gitpilot.toml", env.name);
         }
     }
+    if let Some(ci) = &settings.ci {
+        ci.validate()?;
+    }
     settings.validate_actions()
+}
+
+/// Postgres image of the throwaway CI database.
+pub const CI_POSTGRES_IMAGE: &str = "postgres:17-alpine";
+/// URL of the throwaway CI database (trust auth inside the job's network: no password).
+pub const CI_DATABASE_URL: &str = "postgresql://ci@localhost:5432/app";
+
+/// What the `ci` job needs, detected from the project: Prisma on PostgreSQL gets a
+/// throwaway Postgres, its datasource variables and migrations; `*SECRET*` keys of
+/// `.env.example` become per-run random values.
+pub fn detect_ci(project: &Path, kind: ProjectKind) -> crate::config::CiSettings {
+    let mut ci = crate::config::CiSettings::default();
+    if kind != ProjectKind::Node {
+        return ci;
+    }
+    if let Ok(schema) = fs::read_to_string(project.join("prisma/schema.prisma")) {
+        let datasource = schema
+            .split("datasource")
+            .nth(1)
+            .and_then(|rest| rest.split('}').next())
+            .unwrap_or("");
+        if datasource.contains("\"postgresql\"") || datasource.contains("\"postgres\"") {
+            ci.database = "postgres".to_owned();
+            for part in datasource.split("env(\"").skip(1) {
+                if let Some(name) = part.split('"').next()
+                    && !name.is_empty()
+                    && !ci.database_env.iter().any(|n| n == name)
+                {
+                    ci.database_env.push(name.to_owned());
+                }
+            }
+            if ci.database_env.is_empty() {
+                ci.database_env.push("DATABASE_URL".to_owned());
+            }
+            // Explicit: npm may skip install scripts (allowScripts / --ignore-scripts).
+            ci.before_build.push("npx prisma generate".to_owned());
+            ci.before_build
+                .push(if project.join("prisma/migrations").is_dir() {
+                    "npx prisma migrate deploy".to_owned()
+                } else {
+                    "npx prisma db push --skip-generate".to_owned()
+                });
+        }
+    }
+    if let Ok(example) = fs::read_to_string(project.join(".env.example")) {
+        for line in example.lines() {
+            let line = line.trim().trim_start_matches("export ").trim();
+            if line.starts_with('#') {
+                continue;
+            }
+            let Some((key, _)) = line.split_once('=') else {
+                continue;
+            };
+            let key = key.trim();
+            if key.to_ascii_uppercase().contains("SECRET")
+                && !ci.random_env.iter().any(|k| k == key)
+                && !ci.database_env.iter().any(|k| k == key)
+            {
+                ci.random_env.push(key.to_owned());
+            }
+        }
+    }
+    ci.random_env.retain(|k| {
+        let mut c = k.chars();
+        matches!(c.next(), Some(x) if x.is_ascii_alphabetic() || x == '_')
+            && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
+    });
+    ci
+}
+
+fn yaml_single(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+/// `services:` + `env:` of the ci job (empty when nothing is configured).
+fn ci_job_context(ci: &crate::config::CiSettings) -> String {
+    let mut out = String::new();
+    if ci.database == "postgres" {
+        out.push_str(&format!(
+            "    services:\n      postgres:\n        image: {CI_POSTGRES_IMAGE}\n        env:\n          POSTGRES_USER: ci\n          POSTGRES_DB: app\n          POSTGRES_HOST_AUTH_METHOD: trust\n        ports:\n          - 5432:5432\n        options: >-\n          --health-cmd \"pg_isready -U ci -d app\"\n          --health-interval 5s\n          --health-timeout 5s\n          --health-retries 12\n"
+        ));
+    }
+    let mut env = Vec::new();
+    if ci.database == "postgres" {
+        for name in &ci.database_env {
+            env.push(format!("      {name}: '{CI_DATABASE_URL}'\n"));
+        }
+    }
+    for (name, value) in &ci.env {
+        env.push(format!("      {name}: {}\n", yaml_single(value)));
+    }
+    for (name, secret) in &ci.secrets {
+        env.push(format!("      {name}: ${{{{ secrets.{secret} }}}}\n"));
+    }
+    if !env.is_empty() {
+        out.push_str("    env:\n");
+        for line in env {
+            out.push_str(&line);
+        }
+    }
+    out
+}
+
+/// Steps that run right after installing dependencies.
+fn ci_setup_steps(ci: &crate::config::CiSettings) -> String {
+    let mut out = String::new();
+    if !ci.random_env.is_empty() {
+        out.push_str(
+            "      - name: Throwaway build-time secrets (random per run)\n        run: |\n",
+        );
+        for name in &ci.random_env {
+            out.push_str(&format!(
+                "          echo \"{name}=$(openssl rand -hex 32)\" >> \"$GITHUB_ENV\"\n"
+            ));
+        }
+    }
+    for command in &ci.before_build {
+        out.push_str(&format!(
+            "      - name: {}\n        run: {}\n",
+            yaml_single(&format!("Before build: {command}")),
+            yaml_single(command)
+        ));
+    }
+    out
 }
 
 /// Generate the workflow, warning (as an event) when the configured project kind differs
@@ -586,7 +713,10 @@ pub fn generate_yaml(project: &Path, settings: &PipelineConfig) -> Result<String
     if security.enabled && security.schedule {
         yaml.push_str("    if: github.event_name != 'schedule'\n");
     }
-    yaml.push_str("    runs-on: ubuntu-latest\n    steps:\n");
+    let ci = settings.ci.clone().unwrap_or_default();
+    yaml.push_str("    runs-on: ubuntu-latest\n");
+    yaml.push_str(&ci_job_context(&ci));
+    yaml.push_str("    steps:\n");
     yaml.push_str(&format!(
         "      - name: Checkout\n        uses: {}\n        with:\n          persist-credentials: false\n",
         uses(CHECKOUT, settings)
@@ -600,12 +730,16 @@ pub fn generate_yaml(project: &Path, settings: &PipelineConfig) -> Result<String
     } else if settings.kind == ProjectKind::Other {
         yaml.push_str("      - name: Nothing to build\n        run: echo 'No build for this repository; the security job scans it.'\n");
     } else {
-        for step in steps(project, settings.kind)? {
+        for (index, step) in steps(project, settings.kind)?.into_iter().enumerate() {
             yaml.push_str(&format!(
                 "      - name: {}\n        run: {}\n",
                 step.name,
                 shell(&step)
             ));
+            if index == 0 {
+                // After "Install dependencies".
+                yaml.push_str(&ci_setup_steps(&ci));
+            }
         }
     }
     let with_security = security.enabled
@@ -853,6 +987,7 @@ pub fn init_with(
             name,
             kind,
             default_branch,
+            ci: Some(detect_ci(&project, kind)),
             ..PipelineConfig::default()
         }
     };
@@ -1041,6 +1176,14 @@ pub fn resync(ui: &dyn Ui, project_path: &Path) -> Result<ManagedResult> {
         bail!(
             "The workflow is not managed by GitPilot (ejected). Set managed = true in gitpilot.toml to manage it again."
         );
+    }
+    if settings.ci.is_none() {
+        // Files from before [ci] existed: detect once and record it in gitpilot.toml.
+        let detected = detect_ci(&project, settings.kind);
+        if !detected.is_empty() {
+            ui.info("Added [ci] to gitpilot.toml (detected: throwaway database / build-time values). Review it.");
+        }
+        settings.ci = Some(detected);
     }
     let yaml = generate(ui, &project, &settings)?;
     let workflow = workflow_path(&project);

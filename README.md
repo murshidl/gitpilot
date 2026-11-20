@@ -31,6 +31,7 @@ gitpilot                       # interactive manager
 | Setup PR checks / merge when green | `gitpilot project pr --path PATH [--merge]` |
 | Add the `workflow` scope | `gitpilot auth refresh` |
 | Stop tracking a registered folder | `gitpilot project remove NAME_OR_PATH` (files and GitHub untouched) |
+| App needs a DB / secret to build | `[ci]` in gitpilot.toml (auto-detected for Prisma + Postgres), then `gitpilot pipeline resync` |
 | Hand-edited GitPilot workflow | `gitpilot pipeline resync` (overwrite) or `gitpilot pipeline eject` (stop managing) |
 
 New projects get README, `.gitignore`, `.gitattributes`, `gitpilot.toml`, a SHA-pinned workflow,

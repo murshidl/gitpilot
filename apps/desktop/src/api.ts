@@ -124,9 +124,10 @@ export const api = {
   cloneProject: (repo: string, on: OnEvent, opId?: string) =>
     runOp<ProjectRow>("project_clone", { repo }, on, opId),
   analyze: (path: string) => call<HealthReport>("import_analyze", { path }),
+  fixGitignore: (path: string) => call<string[]>("import_fix_gitignore", { path }),
   preview: (path: string, mode: CiMode) => call<Proposal>("import_preview", { path, mode }),
-  applyImport: (path: string, mode: CiMode, on: OnEvent, opId?: string) =>
-    runOp<ImportOutcome>("import_apply", { path, mode }, on, opId),
+  applyImport: (path: string, mode: CiMode, visibility: Visibility, on: OnEvent, opId?: string) =>
+    runOp<ImportOutcome>("import_apply", { path, mode, visibility }, on, opId),
   prStatus: (path: string, number: number | null) => call<PrInfo | null>("pr_status", { path, number }),
   mergePr: (path: string, number: number, on: OnEvent, opId?: string) =>
     runOp<PrInfo>("pr_merge", { path, number }, on, opId),

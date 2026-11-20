@@ -302,3 +302,176 @@ fn folder_with_nothing_to_build_gets_a_security_only_pipeline() {
     assert!(yaml.contains("gitleaks"));
     let _ = ProjectKind::Other;
 }
+
+#[test]
+fn folder_not_in_git_env_files_judged_by_gitignore_and_fixed_by_rules() {
+    let (_g, _dir) = fake();
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(d.join("package.json"), r#"{"name":"gla","scripts":{"build":"next build","lint":"eslint"},"dependencies":{"next":"16.0.0"}}"#).unwrap();
+    fs::write(d.join("package-lock.json"), "{}").unwrap();
+    fs::write(d.join(".gitignore"), "/node_modules\r\n/.next/\r\n").unwrap();
+    fs::write(d.join(".env"), "DATABASE_URL=postgres://u:p4ss@db/x\n").unwrap();
+    fs::write(d.join(".env.local"), "X=1\n").unwrap();
+    fs::write(d.join(".en"), "").unwrap();
+    fs::write(
+        d.join(".env.example"),
+        "DATABASE_URL=postgres://admin:Kx82mmq1@localhost/x\n",
+    )
+    .unwrap();
+    fs::create_dir_all(d.join("node_modules/next")).unwrap();
+    fs::write(d.join("node_modules/next/.env"), "X=1\n").unwrap();
+    fs::create_dir_all(d.join("build")).unwrap();
+    fs::write(d.join("build/script.js"), "console.log(1)\n").unwrap();
+
+    let report = import::analyze(d).unwrap();
+    let env = report
+        .checks
+        .iter()
+        .find(|c| c.id == "tracked_env")
+        .unwrap();
+    assert_eq!(env.level, Level::Fail);
+    // node_modules is ignored, so only the project's own files count.
+    assert_eq!(env.title, "2 not ignored .env file(s): .env, .env.local");
+    assert!(
+        env.detail
+            .as_deref()
+            .unwrap()
+            .contains("Add GitPilot's .gitignore rules")
+    );
+    assert!(report.blocking);
+    let look = report
+        .checks
+        .iter()
+        .find(|c| c.id == "env_lookalike")
+        .unwrap();
+    assert_eq!(look.level, Level::Warn);
+    assert_eq!(look.title, "Possible misnamed .env file(s): .en");
+
+    let added = import::add_gitignore_rules(d).unwrap();
+    assert!(added.iter().any(|r| r == ".env") && added.iter().any(|r| r == "!.env.example"));
+    assert!(
+        !added.iter().any(|r| r == "build/"),
+        "build/ exists: not ignored blindly"
+    );
+    let text = fs::read_to_string(d.join(".gitignore")).unwrap();
+    assert!(text.starts_with("/node_modules\r\n/.next/\r\n\r\n# GitPilot baseline"));
+    assert!(
+        !text.replace("\r\n", "").contains('\n'),
+        "CRLF kept: {text:?}"
+    );
+    assert!(
+        import::add_gitignore_rules(d).unwrap().is_empty(),
+        "idempotent"
+    );
+
+    let report = import::analyze(d).unwrap();
+    assert!(report.checks.iter().all(|c| c.id != "tracked_env"));
+    assert!(!report.blocking, "{:?}", report.failed());
+    // .env.example stays and is still scanned (MEDIUM warning, not blocking).
+    assert!(
+        report
+            .secret_findings
+            .iter()
+            .all(|f| f.file.as_deref() != Some(".env"))
+    );
+    assert!(
+        report
+            .secret_findings
+            .iter()
+            .any(|f| f.file.as_deref() == Some(".env.example"))
+    );
+    assert!(
+        !d.join(".git").exists(),
+        "analysis never touches the folder"
+    );
+}
+
+#[test]
+fn prisma_postgres_app_gets_a_throwaway_ci_database_and_random_build_secrets() {
+    let (_g, _dir) = fake();
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(d.join("package.json"), r#"{"name":"shop","scripts":{"build":"next build","lint":"eslint"},"dependencies":{"next":"16.0.0","@prisma/client":"6.19.3"}}"#).unwrap();
+    fs::write(d.join("package-lock.json"), "{}").unwrap();
+    fs::create_dir_all(d.join("prisma/migrations/1_init")).unwrap();
+    fs::write(d.join("prisma/schema.prisma"), "generator client {\n  provider = \"prisma-client-js\"\n}\n\ndatasource db {\n  provider  = \"postgresql\"\n  url       = env(\"DATABASE_URL\")\n  directUrl = env(\"DIRECT_URL\")\n}\n\nmodel A {\n  url String\n}\n").unwrap();
+    fs::write(d.join(".env.example"), "DATABASE_URL=\"postgresql://USER:PASSWORD@HOST/db\"\nAUTH_SECRET=\"\"\n# NOT_SECRET_COMMENT=1\nRESEND_API_KEY=\"\"\n").unwrap();
+    let pin = |_: &str| Ok("3d3c42e5aac5ba805825da76410c181273ba90b1".to_owned());
+    pipeline::init_with(&RecordingUi::default(), d, false, false, &pin).unwrap();
+    let ci = config::read_pipeline(d).unwrap().ci.unwrap();
+    assert_eq!(ci.database, "postgres");
+    assert_eq!(ci.database_env, ["DATABASE_URL", "DIRECT_URL"]);
+    assert_eq!(
+        ci.before_build,
+        ["npx prisma generate", "npx prisma migrate deploy"]
+    );
+    assert_eq!(ci.random_env, ["AUTH_SECRET"]);
+    let toml = fs::read_to_string(d.join("gitpilot.toml")).unwrap();
+    assert!(toml.contains("[ci]\ndatabase = \"postgres\""), "{toml}");
+    let yaml = fs::read_to_string(d.join(".github/workflows/gitpilot.yml")).unwrap();
+    fs::write("/tmp/al/prisma.yml", &yaml).ok();
+    let ci_job = yaml.split("\n  security:").next().unwrap();
+    assert!(ci_job.contains("    services:\n      postgres:\n        image: postgres:17-alpine\n"));
+    assert!(ci_job.contains("POSTGRES_HOST_AUTH_METHOD: trust"));
+    assert!(ci_job.contains("      DATABASE_URL: 'postgresql://ci@localhost:5432/app'\n      DIRECT_URL: 'postgresql://ci@localhost:5432/app'\n"));
+    let install = ci_job.find("Install dependencies").unwrap();
+    let secrets = ci_job
+        .find("echo \"AUTH_SECRET=$(openssl rand -hex 32)\" >> \"$GITHUB_ENV\"")
+        .unwrap();
+    let generate = ci_job.find("run: 'npx prisma generate'").unwrap();
+    let migrate = ci_job.find("run: 'npx prisma migrate deploy'").unwrap();
+    let build = ci_job.find("run: npm run build").unwrap();
+    assert!(install < secrets && secrets < generate && generate < migrate && migrate < build);
+    // No credentials in the generated workflow for GitPilot's own scan to trip over.
+    assert!(gitpilot_core::secrets::scan_text("gitpilot.yml", &yaml).is_empty());
+
+    // Old gitpilot.toml without [ci]: resync detects once and records it.
+    // Drop every [ci] / [ci.*] table.
+    let mut keep = true;
+    let old: String = toml
+        .lines()
+        .filter(|l| {
+            if l.starts_with('[') {
+                keep = !(l.starts_with("[ci]") || l.starts_with("[ci."));
+            }
+            keep
+        })
+        .map(|l| format!("{l}\n"))
+        .collect();
+    fs::write(d.join("gitpilot.toml"), old).unwrap();
+    assert!(config::read_pipeline(d).unwrap().ci.is_none());
+    let ui = RecordingUi::default();
+    pipeline::resync(&ui, d).unwrap();
+    assert_eq!(
+        config::read_pipeline(d).unwrap().ci.unwrap().database,
+        "postgres"
+    );
+
+    // Hand-edited values are validated before anything is written.
+    let mut bad = config::read_pipeline(d).unwrap();
+    bad.ci
+        .as_mut()
+        .unwrap()
+        .env
+        .insert("X".into(), "${{ secrets.GITHUB_TOKEN }}".into());
+    config::write_pipeline(d, &bad).unwrap();
+    assert!(pipeline::resync(&RecordingUi::default(), d).is_err());
+    bad.ci.as_mut().unwrap().env.clear();
+    bad.ci.as_mut().unwrap().database = "mongo".into();
+    config::write_pipeline(d, &bad).unwrap();
+    assert!(pipeline::resync(&RecordingUi::default(), d).is_err());
+}
+
+#[test]
+fn projects_without_a_database_get_an_empty_ci_section_and_unchanged_jobs() {
+    let (_g, _dir) = fake();
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    fs::write(d.join("index.html"), "<h1>x</h1>").unwrap();
+    let pin = |_: &str| Ok("3d3c42e5aac5ba805825da76410c181273ba90b1".to_owned());
+    pipeline::init_with(&RecordingUi::default(), d, false, false, &pin).unwrap();
+    let yaml = fs::read_to_string(d.join(".github/workflows/gitpilot.yml")).unwrap();
+    assert!(!yaml.contains("services:") && !yaml.contains("    env:\n"));
+    assert!(config::read_pipeline(d).unwrap().ci.unwrap().is_empty());
+}

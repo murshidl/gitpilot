@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import { Badge, CancelButton, ErrorBox, FindingsTable, Log, Steps, useOperation } from "../components";
 import { canApply, canMerge, checksBadge, countLevels, defaultMode, LEVEL_ICON, MODE_HELP, prPollDelay } from "../logic";
-import type { CiMode, CommandError, HealthReport, ImportOutcome, PrInfo, ProjectRow, Proposal } from "../types";
+import type { CiMode, CommandError, HealthReport, ImportOutcome, PrInfo, ProjectRow, Proposal, Visibility } from "../types";
 
 type Stage = "source" | "report" | "mode" | "apply" | "pr" | "done";
 
@@ -24,6 +24,8 @@ export default function ImportProject({
   const [repo, setRepo] = useState("");
   const [report, setReport] = useState<HealthReport | null>(null);
   const [mode, setMode] = useState<CiMode>("side-by-side");
+  const [visibility, setVisibility] = useState<Visibility>("private");
+  const [addedRules, setAddedRules] = useState<string[] | null>(null);
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [outcome, setOutcome] = useState<ImportOutcome | null>(null);
   const [pr, setPr] = useState<PrInfo | null>(null);
@@ -45,6 +47,34 @@ export default function ImportProject({
       setError(e as CommandError);
     } finally {
       setBusy(null);
+    }
+  };
+
+  // "Publish to GitHub…" on a project that is not on GitHub yet starts here with that project.
+  useEffect(() => {
+    const start = (e: Event) => {
+      const row = (e as CustomEvent<ProjectRow>).detail;
+      setStage("source");
+      setOutcome(null);
+      setPr(null);
+      setVisibility("private");
+      setAddedRules(null);
+      setProject(row);
+      analyze(row);
+    };
+    window.addEventListener("gitpilot:import", start);
+    return () => window.removeEventListener("gitpilot:import", start);
+  }, []);
+
+  const fixGitignore = async () => {
+    if (!project) return;
+    setError(null);
+    try {
+      const added = await api.fixGitignore(project.path);
+      setAddedRules(added);
+      await analyze(project);
+    } catch (e) {
+      setError(e as CommandError);
     }
   };
 
@@ -92,7 +122,7 @@ export default function ImportProject({
     if (!project) return;
     setStage("apply");
     setOutcome(null);
-    const out = await op.run<ImportOutcome>((on, id) => api.applyImport(project.path, mode, on, id));
+    const out = await op.run<ImportOutcome>((on, id) => api.applyImport(project.path, mode, visibility, on, id));
     if (out) {
       setOutcome(out);
       if (out.route === "pull_request") {
@@ -138,6 +168,7 @@ export default function ImportProject({
   };
 
   const reset = () => {
+    setAddedRules(null);
     setStage("source");
     setProject(null);
     setReport(null);
@@ -226,10 +257,26 @@ export default function ImportProject({
             <FindingsTable findings={report.secret_findings} projectPath={report.path} showFix={false} />
           )}
           {report.gitignore_suggestions.length > 0 && (
-            <details>
-              <summary className="muted small-text">.gitignore suggestions (not written)</summary>
-              <pre className="mono">{report.gitignore_suggestions.join("\n")}</pre>
-            </details>
+            <div className="card inner" data-testid="gitignore-fix">
+              <div className="small-text">
+                .gitignore is missing {report.gitignore_suggestions.length} of GitPilot's rules. Adding them keeps .env files,
+                keys and build output off GitHub (.env.example stays). Existing lines are kept.
+              </div>
+              <details>
+                <summary className="muted small-text">Rules</summary>
+                <pre className="mono">{report.gitignore_suggestions.join("\n")}</pre>
+              </details>
+              <div className="actions">
+                <button className="primary" onClick={fixGitignore}>
+                  Add rules to .gitignore and re-analyze
+                </button>
+              </div>
+            </div>
+          )}
+          {addedRules && (
+            <div className="banner ok" data-testid="gitignore-added">
+              {addedRules.length ? `Added to .gitignore: ${addedRules.join(" ")}` : ".gitignore already had GitPilot's rules."}
+            </div>
           )}
           <div className="actions">
             <button onClick={() => project && analyze(project)}>Re-analyze</button>
@@ -269,8 +316,23 @@ export default function ImportProject({
               <p className="muted small-text">
                 {proposal.route === "pull_request"
                   ? `Committed on ${proposal.branch} (from origin/${proposal.base}), pushed through the secret gates, then a pull request into ${proposal.base}. ${proposal.base} itself is never pushed.`
-                  : "No GitHub origin: GitPilot will git init (if needed) and publish it as a new PRIVATE repository after you review the staged files."}
+                  : "Not on GitHub yet: GitPilot will git init (if needed), commit through the secret gate after you review the staged files, and create a new GitHub repository."}
               </p>
+              {proposal.route === "publish" && (
+                <div className="visibility-choice" data-testid="visibility">
+                  <label className="check">
+                    <input type="radio" name="import-visibility" checked={visibility === "private"} onChange={() => setVisibility("private")} />
+                    <span className="strong">Private</span> <span className="muted small-text">only you (and people you invite) can see it</span>
+                  </label>
+                  <label className="check">
+                    <input type="radio" name="import-visibility" checked={visibility === "public"} onChange={() => setVisibility("public")} />
+                    <span className="strong">Public</span> <span className="muted small-text">anyone on the internet can see the code; you confirm separately</span>
+                  </label>
+                  {visibility === "public" && (
+                    <div className="banner warn">Public: double-check the staged file list for anything internal before confirming.</div>
+                  )}
+                </div>
+              )}
               {proposal.warnings.map((w) => (
                 <div key={w} className="banner warn">
                   {w}
@@ -288,7 +350,7 @@ export default function ImportProject({
               </details>
               <div className="actions">
                 <button className="primary" disabled={!canApply(report) || op.running} onClick={apply}>
-                  {proposal.route === "pull_request" ? "Apply via pull request" : "Publish (private)"}
+                  {proposal.route === "pull_request" ? "Apply via pull request" : visibility === "public" ? "Publish as PUBLIC repository" : "Publish as private repository"}
                 </button>
                 <button onClick={() => setStage("report")}>Back</button>
               </div>

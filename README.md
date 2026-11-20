@@ -58,6 +58,30 @@ pushed. Generated workflows start with `# managed-by: gitpilot`; files without i
 `gitpilot scan` exits non-zero when a finding is at or above `fail_on` (default `high`),
 so it can gate scripts and hooks. `--json report.json` writes the full report.
 
+## Servers and deploy environments (v0.5.0)
+
+Connect a server once, then deploy any project to it as a named environment:
+
+```sh
+gitpilot server add uat --host 10.0.0.15 --user deploy --method runner   # internal / VPN server
+gitpilot server add prod --host app.example.com --user deploy --method ssh
+gitpilot server test uat                       # SSH key login, Docker, Compose, curl, sudo, deploy folder
+gitpilot env add uat --server uat --auto       # in a project: deploy on every push to main
+gitpilot env add prod --server prod --approval # deploy on demand, after your approval on GitHub
+gitpilot push -m "Add deploy environments"     # activates the regenerated workflow
+gitpilot deploy prod                           # red confirmation, then GitHub Actions deploys
+```
+
+- `runner`: GitPilot installs GitHub's runner on the server over SSH (download verified with GitHub's
+  published sha256, registration token only on stdin). The runner calls GitHub, so no inbound ports.
+  Private repositories only.
+- `ssh`: GitPilot creates a dedicated deploy key, installs it restricted (no forwarding, no pty) on the
+  server and stores key, known_hosts and host/user/port in the GitHub environment; the local copy is deleted.
+- Every deploy: CI + security must pass, the image is built, Trivy-scanned and pushed to GHCR, then the
+  server runs `docker compose up --wait` with `deploy/compose.yml`, checks the health URL and on failure
+  rolls back to the previous image (`<deploy_dir>/<project>/<env>/history.log`). Secrets stay in the
+  server's `.env`, never in git. No hosts or secrets are written to the repository.
+
 ## Layout (v0.5.0)
 
 GitPilot is a Cargo workspace:

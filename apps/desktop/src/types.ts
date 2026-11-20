@@ -52,7 +52,9 @@ export type StepKind =
   | "generator"
   | "branch"
   | "pull_request"
-  | "merge";
+  | "merge"
+  | "server"
+  | "environment";
 
 export type EngineEvent =
   | { type: "step_started"; kind: StepKind; label: string }
@@ -78,6 +80,7 @@ export type ConfirmKind =
   | "link_origin"
   | "local_ci"
   | "merge_pr"
+  | "deploy_environment"
   | { deploy: "staging" | "production" };
 
 export interface ConfirmRequest {
@@ -331,4 +334,64 @@ export interface ManagedResult {
   workflow: string;
   managed: boolean;
   workflow_hash: string;
+}
+
+// ---------------------------------------------------------------- servers + environments
+
+export type ConnectMethod = "runner" | "ssh";
+
+export interface Server {
+  host: string;
+  user: string;
+  port: number;
+  method: ConnectMethod;
+  deploy_dir: string;
+}
+
+export interface ServerEntry extends Server {
+  name: string;
+}
+
+export interface ServerCheck {
+  name: string;
+  reachable: boolean;
+  os: string;
+  arch: string;
+  distro: string;
+  docker: string;
+  compose: string;
+  curl: boolean;
+  sudo_passwordless: boolean;
+  deploy_dir: string;
+  runners: string[];
+  problems: string[];
+}
+
+export interface EnvironmentConfig {
+  name: string;
+  server: string;
+  method: ConnectMethod;
+  runner_label: string;
+  auto_deploy: boolean;
+  approval: boolean;
+  github_environment: boolean;
+  health_url: string;
+  deploy_dir: string;
+}
+
+export interface EnvironmentResult {
+  environment: EnvironmentConfig;
+  repository: string;
+  workflow: string;
+  runner: { server: string; repository: string; label: string; version: string; service: boolean } | null;
+  github_values: string[];
+  compose_created: boolean;
+  warnings: string[];
+}
+
+export interface DeployDispatch {
+  repository: string;
+  environment: string;
+  git_ref: string;
+  approval: boolean;
 }

@@ -4,7 +4,7 @@ use clap::{Parser, Subcommand};
 use gitpilot_core::import::CiMode;
 use gitpilot_core::scaffold::Template;
 use gitpilot_core::scan::{ScanKind, Severity};
-use gitpilot_core::types::Target;
+use gitpilot_core::servers::ConnectMethod;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -108,12 +108,22 @@ pub enum Commands {
         #[arg(long)]
         tools: bool,
     },
-    /// Manually trigger staging or production deployment workflow
+    /// Deploy to an environment (gitpilot env list), or the legacy staging / production
     Deploy {
-        #[arg(value_enum)]
-        target: Target,
+        /// Environment name (uat, prod, ...) or staging / production
+        target: String,
         #[arg(long)]
         path: Option<PathBuf>,
+    },
+    /// Connect servers for deployments (stored on this PC; SSH key login, no passwords)
+    Server {
+        #[command(subcommand)]
+        action: ServerAction,
+    },
+    /// Deploy environments of a project (uat, prod, ...) on connected servers
+    Env {
+        #[command(subcommand)]
+        action: EnvAction,
     },
     /// Show current account, project status and pipeline state
     Status {
@@ -289,6 +299,72 @@ pub enum PipelineAction {
     },
     /// View the most recent GitHub Actions run logs interactively
     Watch {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ServerAction {
+    /// Add a server (then: gitpilot server test NAME)
+    #[command(
+        after_help = "Examples:\n  gitpilot server add uat --host 10.0.0.15 --user deploy --method runner\n  gitpilot server add prod --host app.example.com --user deploy --method ssh --port 2222\n\nrunner: GitPilot installs GitHub's runner on the server (internal/VPN servers, outbound only).\nssh:    GitHub's runners SSH in with a deploy key GitPilot creates (internet-reachable servers)."
+    )]
+    Add {
+        name: String,
+        #[arg(long)]
+        host: String,
+        #[arg(long)]
+        user: String,
+        #[arg(long, default_value_t = 22)]
+        port: u16,
+        #[arg(long, value_enum, default_value_t = ConnectMethod::Runner)]
+        method: ConnectMethod,
+        /// Base folder for deployments on the server
+        #[arg(long, default_value = gitpilot_core::servers::DEFAULT_DEPLOY_DIR)]
+        dir: String,
+        /// Update an existing server
+        #[arg(long)]
+        replace: bool,
+    },
+    /// List connected servers
+    List,
+    /// Test the SSH connection and what deploys need (Docker, Compose, curl, sudo)
+    Test { name: String },
+    /// Forget a server on this PC (nothing on the server or GitHub changes)
+    Remove { name: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum EnvAction {
+    /// Connect this project to a server as an environment and regenerate the workflow
+    #[command(
+        after_help = "Examples:\n  gitpilot env add uat --server uat --auto\n  gitpilot env add prod --server prod --approval --health-url http://127.0.0.1:8000/health"
+    )]
+    Add {
+        name: String,
+        #[arg(long)]
+        server: String,
+        /// Deploy on every push to the default branch (otherwise only with gitpilot deploy)
+        #[arg(long)]
+        auto: bool,
+        /// Require your approval on GitHub before each deploy (recommended for prod)
+        #[arg(long)]
+        approval: bool,
+        /// Health check URL, called on the server after the containers start
+        #[arg(long)]
+        health_url: Option<String>,
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// List the project's environments
+    List {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Remove an environment from gitpilot.toml and the workflow
+    Remove {
+        name: String,
         #[arg(long)]
         path: Option<PathBuf>,
     },

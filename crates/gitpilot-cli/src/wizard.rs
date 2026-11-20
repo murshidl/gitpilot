@@ -5,7 +5,7 @@ use dialoguer::{Confirm, Input, Select, theme::ColorfulTheme};
 
 use gitpilot_core::auth;
 use gitpilot_core::scan::ScanRequest;
-use gitpilot_core::types::{Target, Visibility};
+use gitpilot_core::types::Visibility;
 
 use crate::commands::{self, UI};
 
@@ -74,14 +74,7 @@ fn execute(choice: usize) -> Result<bool> {
                 .items(&options)
                 .default(0)
                 .interact()?;
-            commands::deploy(
-                &path,
-                if env == 0 {
-                    Target::Staging
-                } else {
-                    Target::Production
-                },
-            )?;
+            commands::deploy(&path, if env == 0 { "staging" } else { "production" })?;
         }
         9 => {
             let repo = input("GitHub repository (OWNER/NAME)")?;

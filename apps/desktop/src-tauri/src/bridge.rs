@@ -302,7 +302,7 @@ impl<S: EventSink> Ui for TauriUi<S> {
                 command.run_streaming_until(Some(b"\n"), &mut on_line, &stop)
             }
             _ => command.run_streaming_until(
-                None,
+                command.stdin.as_deref(),
                 &mut |line, stderr| self.child_line(&command.program, line, stderr),
                 &|| self.was_cancelled(),
             ),

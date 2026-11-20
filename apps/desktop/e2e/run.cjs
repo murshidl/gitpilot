@@ -342,6 +342,78 @@ async function main() {
       await page.waitForSelector("[data-testid=pipeline-state] >> text=not managed (ejected)");
       await page.close();
     });
+    console.log("Servers + deploy environments");
+    await check("add server -> test connection -> add uat env -> deploy uat; prod confirm is red", async () => {
+      const page = await newPage(browser);
+      await page.evaluate(() => {
+        const H = window.__mock.handlers;
+        window.__servers = [];
+        window.__envs = [];
+        H.servers_list = async () => window.__servers;
+        H.server_add = async ({ name, server }) => {
+          const entry = { name, ...server };
+          window.__servers = [...window.__servers.filter((s) => s.name !== name), entry];
+          return entry;
+        };
+        H.server_test = async ({ opId, name }) => {
+          const ev = (event) => window.__mock.emit("gitpilot://event", { opId, event });
+          ev({ type: "step_started", kind: "server", label: `ssh deploy@10.0.0.15 (test connection)` });
+          await window.__mock.sleep(200);
+          ev({ type: "step_finished", kind: "server", label: `ssh deploy@10.0.0.15 (test connection)`, ok: true });
+          return { name, reachable: true, os: "Linux", arch: "x86_64", distro: "Ubuntu 24.04 LTS", docker: "28.1.1", compose: "2.35.1", curl: true, sudo_passwordless: true, deploy_dir: "writable", runners: [], problems: [] };
+        };
+        H.env_list = async () => window.__envs;
+        H.env_add = async ({ opId, name, server, autoDeploy, approval, healthUrl }) => {
+          const ev = (event) => window.__mock.emit("gitpilot://event", { opId, event });
+          for (const label of ["GitHub environment " + name, "Install runner 2.330.0 on " + server]) {
+            ev({ type: "step_started", kind: label.startsWith("GitHub") ? "environment" : "server", label });
+            ev({ type: "step_finished", kind: label.startsWith("GitHub") ? "environment" : "server", label, ok: true });
+          }
+          const environment = { name, server, method: "runner", runner_label: "gitpilot-" + server, auto_deploy: autoDeploy, approval, github_environment: true, health_url: healthUrl, deploy_dir: "/opt/gitpilot" };
+          window.__envs = [...window.__envs, environment];
+          return { environment, repository: "murshidl/x", workflow: "w", runner: { server, repository: "murshidl/x", label: "gitpilot-" + server, version: "2.330.0", service: true }, github_values: [], compose_created: true, warnings: ["Created deploy/compose.yml: check the port mapping"] };
+        };
+        H.deploy_env = async ({ opId, name }) => {
+          const prod = name.startsWith("prod");
+          const yes = await window.__mock.confirm(opId, "deploy_environment", prod ? `Deploy main of murshidl/x to ${name} (PRODUCTION, server prod)?` : `Deploy main of murshidl/x to ${name} (server uat)?`);
+          if (!yes) throw { kind: "cancelled", message: "Cancelled: no changes published." };
+          return { repository: "murshidl/x", environment: name, git_ref: "main", approval: prod };
+        };
+      });
+      await page.click("button.nav:has-text('Servers')");
+      await page.fill("input[placeholder=uat]", "uat");
+      await page.fill("input[placeholder*='10.0.0.15']", "10.0.0.15");
+      await page.click("text=Add and test connection");
+      await page.waitForSelector("[data-testid=check-uat] >> text=ready for deployments");
+      await page.screenshot({ path: path.join(SHOTS, "servers.png") });
+      // Deploy screen of a project
+      await page.click("button.nav:has-text('Projects')");
+      await page.click("td:has-text('gitpilot-ci-demo')");
+      await page.click("button.nav:has-text('Deploy')");
+      await page.waitForSelector("text=No environments yet");
+      await page.click("text=Connect and add uat");
+      await page.waitForSelector("[data-testid=env-added] >> text=uat connected to uat");
+      const [add] = await calls(page, "env_add");
+      assert(add.args.autoDeploy === true && add.args.approval === false && add.args.server === "uat", JSON.stringify(add.args));
+      await page.waitForSelector("[data-testid=environments] >> text=every push to main");
+      await page.screenshot({ path: path.join(SHOTS, "deploy-env-added.png") });
+      await page.click("[data-testid=environments] button:has-text('Deploy')");
+      await page.waitForSelector(".modal >> text=Deploy main of murshidl/x to uat");
+      assert(!(await page.isVisible(".modal.danger-card")), "uat confirm is not red");
+      await page.click(".modal button.primary");
+      await page.waitForSelector("[data-testid=deploy-dispatched]");
+      // prod: approval default, red confirm
+      const nameInput = page.locator(".card:has-text('Add environment') input").first();
+      await nameInput.fill("prod");
+      assert(await page.locator("label:has-text('Require my approval') input").isChecked(), "prod defaults to approval");
+      await page.click("text=Connect and add prod");
+      await page.waitForSelector("[data-testid=environments] >> text=production");
+      await page.click("[data-testid=environments] tr:has-text('prod') button:has-text('Deploy')");
+      await page.waitForSelector(".modal.danger-card >> text=PRODUCTION");
+      await page.screenshot({ path: path.join(SHOTS, "deploy-prod-confirm.png") });
+      await page.click(".modal button:has-text('Cancel')");
+      await page.close();
+    });
   } finally {
     await browser.close();
     server.kill();

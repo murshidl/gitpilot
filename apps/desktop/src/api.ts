@@ -3,6 +3,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AppInfo,
+  DeployDispatch,
+  EnvironmentConfig,
+  EnvironmentResult,
+  Server,
+  ServerCheck,
+  ServerEntry,
   CiMode,
   HealthReport,
   ImportOutcome,
@@ -123,4 +129,21 @@ export const api = {
   resync: (path: string, on: OnEvent, opId?: string) =>
     runOp<ManagedResult>("pipeline_resync", { path }, on, opId),
   eject: (path: string) => call<ManagedResult>("pipeline_eject", { path }),
+
+  // Servers + environments
+  servers: () => call<ServerEntry[]>("servers_list"),
+  addServer: (name: string, server: Server, replace = false) =>
+    call<ServerEntry>("server_add", { name, server, replace }),
+  removeServer: (name: string) => call<void>("server_remove", { name }),
+  testServer: (name: string, on: OnEvent, opId?: string) => runOp<ServerCheck>("server_test", { name }, on, opId),
+  environments: (path: string) => call<EnvironmentConfig[]>("env_list", { path }),
+  addEnvironment: (
+    args: { path: string; name: string; server: string; autoDeploy: boolean; approval: boolean; healthUrl: string | null },
+    on: OnEvent,
+    opId?: string,
+  ) => runOp<EnvironmentResult>("env_add", args, on, opId),
+  removeEnvironment: (path: string, name: string, on: OnEvent, opId?: string) =>
+    runOp<string>("env_remove", { path, name }, on, opId),
+  deployEnvironment: (path: string, name: string, on: OnEvent, opId?: string) =>
+    runOp<DeployDispatch>("deploy_env", { path, name }, on, opId),
 };

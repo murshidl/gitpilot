@@ -793,6 +793,148 @@ pub async fn pipeline_eject(path: String) -> CmdResult<ManagedResult> {
     .await
 }
 
+// ------------------------------------------------------------------ servers + environments
+
+fn server_store() -> CmdResult<gitpilot_core::servers::Store> {
+    Ok(gitpilot_core::servers::Store::default_location()?)
+}
+
+#[tauri::command]
+pub async fn servers_list() -> CmdResult<Vec<gitpilot_core::servers::ServerEntry>> {
+    blocking(|| Ok(server_store()?.list()?)).await
+}
+
+/// Add (or replace) a connected server. Values are validated by the engine.
+#[tauri::command]
+pub async fn server_add(
+    name: String,
+    server: gitpilot_core::servers::Server,
+    replace: bool,
+) -> CmdResult<gitpilot_core::servers::ServerEntry> {
+    blocking(move || {
+        server_store()?
+            .add(name.trim(), server, replace)
+            .map_err(invalid)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn server_remove(name: String) -> CmdResult<()> {
+    blocking(move || server_store()?.remove(&name).map_err(invalid)).await
+}
+
+/// Test connection (SSH key login, Docker, Compose, curl, sudo, deploy folder).
+#[tauri::command]
+pub async fn server_test(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    name: String,
+) -> CmdResult<gitpilot_core::servers::ServerCheck> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    blocking(move || {
+        let server = server_store()?.get(&name).map_err(invalid)?;
+        let _guard = state.begin(&format!("server:{name}"))?;
+        finish(&ui, gitpilot_core::servers::check(&ui, &name, &server))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn env_list(path: String) -> CmdResult<Vec<gitpilot_core::config::EnvironmentConfig>> {
+    blocking(move || {
+        let path = project(&path)?;
+        if !gitpilot_core::config::pipeline_file(&path).exists() {
+            return Ok(vec![]);
+        }
+        Ok(gitpilot_core::deploy::list_environments(&path)?)
+    })
+    .await
+}
+
+/// Connect the project to a server as an environment (runner install or deploy key,
+/// GitHub environment, workflow regeneration).
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn env_add(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+    name: String,
+    server: String,
+    auto_deploy: bool,
+    approval: bool,
+    health_url: Option<String>,
+) -> CmdResult<gitpilot_core::deploy::EnvironmentResult> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let spec = server_store()?.get(&server).map_err(invalid)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(
+            &ui,
+            gitpilot_core::deploy::add_environment(
+                &ui,
+                &path,
+                &gitpilot_core::deploy::AddEnvironment {
+                    name: name.trim().to_owned(),
+                    server_name: server,
+                    server: spec,
+                    auto_deploy,
+                    approval,
+                    health_url: health_url.filter(|u| !u.trim().is_empty()),
+                },
+            ),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn env_remove(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+    name: String,
+) -> CmdResult<String> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(
+            &ui,
+            gitpilot_core::deploy::remove_environment(&ui, &path, &name),
+        )
+        .map(|p| p.display().to_string())
+    })
+    .await
+}
+
+/// Dispatch a deploy (always confirmed in the modal; red for production-like names).
+#[tauri::command]
+pub async fn deploy_env(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+    name: String,
+) -> CmdResult<gitpilot_core::deploy::DeployDispatch> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(&ui, gitpilot_core::deploy::deploy(&ui, &path, &name))
+    })
+    .await
+}
+
 // ------------------------------------------------------------------ open
 
 #[tauri::command]

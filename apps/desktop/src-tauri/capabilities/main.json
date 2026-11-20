@@ -44,6 +44,14 @@
     "allow-pr-merge",
     "allow-pipeline-state",
     "allow-pipeline-resync",
-    "allow-pipeline-eject"
+    "allow-pipeline-eject",
+    "allow-servers-list",
+    "allow-server-add",
+    "allow-server-remove",
+    "allow-server-test",
+    "allow-env-list",
+    "allow-env-add",
+    "allow-env-remove",
+    "allow-deploy-env"
   ]
 }

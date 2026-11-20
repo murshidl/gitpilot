@@ -45,6 +45,10 @@ pub enum StepKind {
     PullRequest,
     /// `gh pr merge`.
     Merge,
+    /// SSH to a connected server (test, runner install, deploy key).
+    Server,
+    /// GitHub-side environment setup (environment, secrets, variables).
+    Environment,
 }
 
 /// Where a secret-gate scan looked.
@@ -159,6 +163,9 @@ pub enum ConfirmKind {
     /// Squash-merge GitPilot's setup pull request into the default branch (only offered
     /// when its checks are green; never skipped by `--yes`).
     MergePr,
+    /// Trigger a deploy to a named environment (never skipped). Production-like names
+    /// are shown in red by front ends.
+    DeployEnvironment,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -185,6 +192,8 @@ pub enum ChildPurpose {
     LocalCi,
     /// A project generator (create-next-app) run for `project new`.
     Generator,
+    /// `ssh` to a connected server (runner installation, visible output).
+    Server,
 }
 
 /// A child process the engine wants to run with user-visible output.
@@ -197,6 +206,28 @@ pub struct ChildCommand {
     pub env: Vec<(String, String)>,
     /// True when the process may read from the user (login prompts, live watch).
     pub interactive: bool,
+    /// Bytes written to the child's stdin, which is then closed (remote scripts for
+    /// `ssh ... sh -s`, keys for `gh secret set`). Never serialized: it may hold a
+    /// short-lived token or a private key, so it must not reach events or logs.
+    #[serde(skip)]
+    pub stdin: Option<StdinBytes>,
+}
+
+/// Child stdin bytes; `Debug` never shows them.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct StdinBytes(pub Vec<u8>);
+
+impl std::fmt::Debug for StdinBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "<{} bytes redacted>", self.0.len())
+    }
+}
+
+impl std::ops::Deref for StdinBytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
 }
 
 impl ChildCommand {
@@ -208,7 +239,14 @@ impl ChildCommand {
             cwd: None,
             env: Vec::new(),
             interactive: matches!(purpose, ChildPurpose::Auth | ChildPurpose::Watch),
+            stdin: None,
         }
+    }
+
+    /// Feed `bytes` to the child's stdin (see [`ChildCommand::stdin`]).
+    pub fn stdin(mut self, bytes: impl Into<Vec<u8>>) -> Self {
+        self.stdin = Some(StdinBytes(bytes.into()));
+        self
     }
 
     pub fn cwd(mut self, cwd: Option<&std::path::Path>) -> Self {
@@ -234,19 +272,33 @@ impl ChildCommand {
         command
     }
 
-    /// Run attached to this process's terminal (what the CLI does).
+    /// Run attached to this process's terminal (what the CLI does). With
+    /// [`ChildCommand::stdin`] set, stdin gets those bytes instead of the terminal.
     pub fn run_inherited(&self) -> std::io::Result<ExitStatus> {
-        self.to_command()
-            .stdin(Stdio::inherit())
+        let Some(bytes) = &self.stdin else {
+            return self
+                .to_command()
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .status();
+        };
+        let mut child = self
+            .to_command()
+            .stdin(Stdio::piped())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
-            .status()
+            .spawn()?;
+        if let Some(mut pipe) = child.stdin.take() {
+            let _ = pipe.write_all(bytes);
+        }
+        child.wait()
     }
 
     /// Run with captured output (stdin closed). Every line of stdout/stderr is passed to
     /// `sink(line, is_stderr)` while the process runs, in arrival order.
     pub fn run_captured(&self, sink: &mut dyn FnMut(String, bool)) -> std::io::Result<ExitStatus> {
-        self.run_streaming(None, sink)
+        self.run_streaming(self.stdin.as_deref(), sink)
     }
 
     /// Like [`run_captured`](Self::run_captured), but when `stdin` is given it is written to

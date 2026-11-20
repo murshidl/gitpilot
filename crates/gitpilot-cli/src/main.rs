@@ -10,8 +10,8 @@ use gitpilot_core::types::{Visibility, selected_visibility};
 use gitpilot_core::{auth, config, github, pipeline, util};
 
 use crate::cli::{
-    AuthAction, Cli, Commands, ConfigAction, PipelineAction, ProjectAction, RepoAction,
-    WorkspaceAction,
+    AuthAction, Cli, Commands, ConfigAction, EnvAction, PipelineAction, ProjectAction, RepoAction,
+    ServerAction, WorkspaceAction,
 };
 use crate::commands::UI;
 
@@ -147,8 +147,43 @@ fn run() -> Result<()> {
             }
         }
         Some(Commands::Deploy { target, path }) => {
-            commands::deploy(&util::project_path(path)?, target)?
+            commands::deploy(&util::project_path(path)?, &target)?
         }
+        Some(Commands::Server { action }) => match action {
+            ServerAction::Add {
+                name,
+                host,
+                user,
+                port,
+                method,
+                dir,
+                replace,
+            } => commands::server_add(&name, host, user, port, method, dir, replace)?,
+            ServerAction::List => commands::server_list()?,
+            ServerAction::Test { name } => commands::server_test(&name)?,
+            ServerAction::Remove { name } => commands::server_remove(&name)?,
+        },
+        Some(Commands::Env { action }) => match action {
+            EnvAction::Add {
+                name,
+                server,
+                auto,
+                approval,
+                health_url,
+                path,
+            } => commands::env_add(
+                &util::project_path(path)?,
+                &name,
+                &server,
+                auto,
+                approval,
+                health_url,
+            )?,
+            EnvAction::List { path } => commands::env_list(&util::project_path(path)?)?,
+            EnvAction::Remove { name, path } => {
+                commands::env_remove(&util::project_path(path)?, &name)?
+            }
+        },
         Some(Commands::Status { path }) => commands::status(path)?,
     }
     Ok(())

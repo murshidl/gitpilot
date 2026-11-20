@@ -23,6 +23,9 @@ import {
   prPollDelay,
   projectNameError,
   STEP_TITLES,
+  hostError,
+  isProductionLike,
+  labelNameError,
 } from "./logic";
 import type { Finding, HealthReport, PrInfo, RunSummary } from "./types";
 
@@ -253,5 +256,24 @@ describe("import wizard", () => {
     expect(confirmIsDangerous("merge_pr")).toBe(true);
     expect(isWorkflowScopeMissing(["workflow"])).toBe(true);
     expect(isWorkflowScopeMissing([])).toBe(false);
+  });
+});
+
+describe("servers + environments", () => {
+  it("validates names and hosts like the engine", () => {
+    expect(labelNameError("server", "uat-01")).toBeNull();
+    for (const bad of ["UAT", "1uat", "uat_01", "a-", "a".repeat(31), ""]) expect(labelNameError("server", bad)).not.toBeNull();
+    expect(labelNameError("environment", "none")).not.toBeNull();
+    expect(hostError("10.0.0.15")).toBeNull();
+    expect(hostError("uat.example.com")).toBeNull();
+    expect(hostError("-oProxyCommand=x")).not.toBeNull();
+    expect(hostError("a b")).not.toBeNull();
+  });
+  it("treats prod/live as production (red confirm, approval default)", () => {
+    expect(isProductionLike("prod")).toBe(true);
+    expect(isProductionLike("production")).toBe(true);
+    expect(isProductionLike("uat")).toBe(false);
+    expect(confirmIsDangerous("deploy_environment", "Deploy main to prod (PRODUCTION, server prod)?")).toBe(true);
+    expect(confirmIsDangerous("deploy_environment", "Deploy main to uat (server uat)?")).toBe(false);
   });
 });

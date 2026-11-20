@@ -49,6 +49,14 @@ pub fn run() {
             commands::pipeline_state,
             commands::pipeline_resync,
             commands::pipeline_eject,
+            commands::servers_list,
+            commands::server_add,
+            commands::server_remove,
+            commands::server_test,
+            commands::env_list,
+            commands::env_add,
+            commands::env_remove,
+            commands::deploy_env,
         ])
         .run(tauri::generate_context!())
         .expect("error while running GitPilot");

@@ -113,3 +113,7 @@ ul.checks .icon { width: 16px; font-weight: 700; }
 .check-fail { color: #ffd7d5; }
 pre.yaml { background: #010409; border: 1px solid var(--border); border-radius: 6px; padding: 10px; max-height: 320px; overflow: auto; font-size: 12px; }
 .badge.scope { margin-right: 4px; }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 0 14px; }
+.form-grid .wide { grid-column: span 2; }
+.field select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font: inherit; }
+.actions.tight { margin: 0; gap: 6px; }

@@ -8,6 +8,7 @@
 
 pub mod auth;
 pub mod config;
+pub mod deploy;
 pub mod editor;
 pub mod error;
 pub mod git;
@@ -20,6 +21,7 @@ pub mod scaffold;
 pub mod scan;
 pub mod secrets;
 pub mod security;
+pub mod servers;
 pub mod types;
 pub mod ui;
 pub mod util;

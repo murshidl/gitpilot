@@ -98,6 +98,8 @@ export const STEP_TITLES: Record<StepKind, string> = {
   branch: "Create setup branch",
   pull_request: "Open pull request",
   merge: "Merge pull request",
+  server: "Server (SSH)",
+  environment: "GitHub environment",
 };
 
 export const ENGINE_DOWN_PREFIX = "skipped: docker engine not running";
@@ -129,8 +131,9 @@ export function openable(f: Finding): boolean {
   return !!f.file && !f.file.startsWith("/") && !/^[A-Za-z]:/.test(f.file);
 }
 
-export function confirmIsDangerous(kind: ConfirmKind): boolean {
+export function confirmIsDangerous(kind: ConfirmKind, prompt = ""): boolean {
   if (typeof kind === "object") return kind.deploy === "production";
+  if (kind === "deploy_environment") return prompt.includes("PRODUCTION");
   return kind === "public_repository" || kind === "merge_pr";
 }
 
@@ -244,3 +247,32 @@ export function defaultMode(report: HealthReport): CiMode {
 export function isWorkflowScopeMissing(missing: string[] | undefined | null): boolean {
   return !!missing?.includes("workflow");
 }
+
+// ---------------------------------------------------------------- servers + environments
+
+/** Same rule as the engine (servers::valid_label_name): runner labels and job ids. */
+export function labelNameError(kind: "server" | "environment", name: string): string | null {
+  const n = name.trim();
+  if (!n) return `Enter a ${kind} name.`;
+  if (n.length > 30 || !/^[a-z][a-z0-9-]*$/.test(n) || n.endsWith("-"))
+    return "Lowercase letters, digits and '-', starting with a letter (max 30).";
+  if (kind === "environment" && n === "none") return "'none' is reserved.";
+  return null;
+}
+
+export function hostError(host: string): string | null {
+  const h = host.trim();
+  if (!h) return "Enter the server's host name or IP.";
+  if (h.startsWith("-") || !/^[A-Za-z0-9.:-]+$/.test(h)) return "Use a DNS name or IP address.";
+  return null;
+}
+
+export function isProductionLike(name: string): boolean {
+  const n = name.toLowerCase();
+  return n.startsWith("prod") || n.includes("live");
+}
+
+export const METHOD_HELP: Record<"runner" | "ssh", string> = {
+  runner: "GitHub's runner is installed on the server and calls GitHub (no inbound ports). For internal / VPN servers. Private repositories only.",
+  ssh: "GitHub's runners SSH into the server with a deploy key GitPilot creates and stores in GitHub. For servers reachable from the internet.",
+};

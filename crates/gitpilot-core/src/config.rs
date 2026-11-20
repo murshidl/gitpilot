@@ -118,6 +118,95 @@ pub struct PipelineConfig {
     pub actions: BTreeMap<String, String>,
     pub security: SecuritySettings,
     pub deploy: DeploySettings,
+    /// Named deploy environments on connected servers (`gitpilot env add`). When any
+    /// exist they replace the fixed staging/production jobs of `[deploy]`.
+    pub environments: Vec<EnvironmentConfig>,
+}
+
+/// One deploy environment (no hosts, users or secrets: those live on this PC and in
+/// GitHub environment variables/secrets).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EnvironmentConfig {
+    /// uat, prod, ... (lowercase, digits, '-').
+    pub name: String,
+    /// Connected server name (machine-local registry; informational in CI).
+    pub server: String,
+    pub method: crate::servers::ConnectMethod,
+    /// Self-hosted runner label (runner method): gitpilot-<server>.
+    pub runner_label: String,
+    /// Deploy on every push to the default branch (otherwise only on Deploy).
+    pub auto_deploy: bool,
+    /// Requires a GitHub required-reviewer approval before the job runs.
+    pub approval: bool,
+    /// A GitHub environment exists (false: private repo without environment support;
+    /// secrets/variables are then repository-level with an _<ENV> suffix).
+    pub github_environment: bool,
+    /// Checked from the server after `docker compose up --wait`.
+    pub health_url: String,
+    /// Base folder on the server.
+    pub deploy_dir: String,
+}
+
+impl Default for EnvironmentConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            server: String::new(),
+            method: crate::servers::ConnectMethod::Runner,
+            runner_label: String::new(),
+            auto_deploy: false,
+            approval: false,
+            github_environment: true,
+            health_url: "http://127.0.0.1:3000/health".to_owned(),
+            deploy_dir: crate::servers::DEFAULT_DEPLOY_DIR.to_owned(),
+        }
+    }
+}
+
+impl EnvironmentConfig {
+    pub fn validate(&self) -> Result<()> {
+        crate::servers::valid_label_name("environment", &self.name)?;
+        if self.name == "none" {
+            bail!("'none' is reserved");
+        }
+        crate::servers::valid_label_name("server", &self.server)?;
+        crate::servers::valid_deploy_dir(&self.deploy_dir)?;
+        if self.method == crate::servers::ConnectMethod::Runner
+            && (self.runner_label.is_empty()
+                || !self
+                    .runner_label
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'))
+        {
+            bail!("Invalid runner label '{}'", self.runner_label);
+        }
+        let url_ok = (self.health_url.starts_with("http://")
+            || self.health_url.starts_with("https://"))
+            && self.health_url.len() <= 300
+            && self
+                .health_url
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b":/._-?&=%#~+".contains(&c));
+        if !url_ok {
+            bail!("Invalid health URL '{}'", self.health_url);
+        }
+        Ok(())
+    }
+
+    /// GitHub Actions job id: deploy_<name with '-' as '_'>.
+    pub fn job_id(&self) -> String {
+        format!("deploy_{}", self.name.replace('-', "_"))
+    }
+
+    /// Repository-level secret/variable suffix when no GitHub environment exists.
+    pub fn suffix(&self) -> String {
+        if self.github_environment {
+            String::new()
+        } else {
+            format!("_{}", self.name.replace('-', "_").to_ascii_uppercase())
+        }
+    }
 }
 
 pub fn is_commit_sha(value: &str) -> bool {
@@ -152,6 +241,7 @@ impl Default for PipelineConfig {
             actions: BTreeMap::new(),
             security: SecuritySettings::default(),
             deploy: DeploySettings::default(),
+            environments: Vec::new(),
         }
     }
 }

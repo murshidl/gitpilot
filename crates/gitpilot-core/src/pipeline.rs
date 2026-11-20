@@ -357,7 +357,7 @@ fn setup(kind: ProjectKind, project: &Path, settings: &PipelineConfig) -> String
 }
 
 /// `if:` guard that only allows the configured branch (fixes deploys from arbitrary refs).
-fn on_branch(branch: &str) -> String {
+pub(crate) fn on_branch(branch: &str) -> String {
     format!("github.ref == 'refs/heads/{branch}'")
 }
 
@@ -513,6 +513,13 @@ fn check_settings(settings: &PipelineConfig) -> Result<()> {
         bail!("Unsafe branch name in gitpilot.toml");
     }
     settings.security.validate()?;
+    let mut names = std::collections::BTreeSet::new();
+    for env in &settings.environments {
+        env.validate()?;
+        if !names.insert(env.name.as_str()) {
+            bail!("Duplicate environment '{}' in gitpilot.toml", env.name);
+        }
+    }
     settings.validate_actions()
 }
 
@@ -549,7 +556,15 @@ pub fn generate_yaml(project: &Path, settings: &PipelineConfig) -> Result<String
             "  schedule:\n    - cron: '17 3 * * 1' # weekly re-scan for newly published CVEs\n",
         );
     }
-    yaml.push_str("  workflow_dispatch:\n    inputs:\n      target:\n        description: Deploy environment (none = CI and scans only)\n        required: true\n        type: choice\n        options: [none, staging, production]\n        default: none\n\n");
+    let targets = if settings.environments.is_empty() {
+        "none, staging, production".to_owned()
+    } else {
+        std::iter::once("none")
+            .chain(settings.environments.iter().map(|e| e.name.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    yaml.push_str(&format!("  workflow_dispatch:\n    inputs:\n      target:\n        description: Deploy environment (none = CI and scans only)\n        required: true\n        type: choice\n        options: [{targets}]\n        default: none\n\n"));
     yaml.push_str("permissions:\n  contents: read\n\n");
     yaml.push_str("jobs:\n  ci:\n");
     if security.enabled && security.schedule {
@@ -582,7 +597,15 @@ pub fn generate_yaml(project: &Path, settings: &PipelineConfig) -> Result<String
         yaml.push_str(&security_job(security, &uses(CHECKOUT, settings)));
     }
 
-    if settings.deploy.enabled {
+    if !settings.environments.is_empty() {
+        crate::deploy::environment_jobs(
+            &mut yaml,
+            project,
+            settings,
+            &uses(CHECKOUT, settings),
+            with_security,
+        )?;
+    } else if settings.deploy.enabled {
         if !project.join("Dockerfile").exists() {
             bail!("Docker deployment requires a Dockerfile in the project root");
         }
@@ -969,6 +992,18 @@ pub fn validate(ui: &dyn Ui, project_path: &Path) -> Result<ValidateReport> {
         marker,
         hand_edited,
     })
+}
+
+/// Regenerate GitPilot's (managed) workflow from `settings` and save both files.
+pub fn rewrite_managed(ui: &dyn Ui, project: &Path, settings: &mut PipelineConfig) -> Result<()> {
+    if !settings.managed {
+        bail!("The workflow is not managed by GitPilot (ejected).");
+    }
+    let yaml = generate(ui, project, settings)?;
+    let workflow = workflow_path(project);
+    let exists = workflow.exists();
+    write_managed(&workflow, &yaml, settings, exists)?;
+    config::write_pipeline(project, settings)
 }
 
 /// Result of `gitpilot pipeline resync` / `eject`.

@@ -9,6 +9,7 @@ use gitpilot_core::github::LinkOutcome;
 use gitpilot_core::import::{self, CiMode, ImportOutcome, ImportRequest, PrInfo};
 use gitpilot_core::scaffold::{self, NewProjectRequest, Template};
 use gitpilot_core::scan::ScanRequest;
+use gitpilot_core::servers::{self, ConnectMethod, Server};
 use gitpilot_core::types::{Target, Visibility};
 use gitpilot_core::{auth, config, editor, git, github, pipeline, project, scan, util};
 
@@ -319,9 +320,202 @@ pub fn pipeline_run(path: &Path, yes: bool) -> Result<()> {
     }
 }
 
-pub fn deploy(path: &Path, target: Target) -> Result<()> {
-    pipeline::deploy(UI, path, target)?;
+pub fn deploy(path: &Path, target: &str) -> Result<()> {
+    let has_env = gitpilot_core::deploy::list_environments(path)
+        .map(|envs| envs.iter().any(|e| e.name == target))
+        .unwrap_or(false);
+    if has_env {
+        let out = gitpilot_core::deploy::deploy(UI, path, target)?;
+        println!(
+            "Deploy to {} dispatched ({}).",
+            out.environment, out.repository
+        );
+        println!("Follow it: gitpilot pipeline status --path <project>");
+        return Ok(());
+    }
+    let legacy = match target {
+        "staging" => Target::Staging,
+        "production" => Target::Production,
+        other => anyhow::bail!(
+            "No environment '{other}' in gitpilot.toml (gitpilot env list), and it is not staging/production."
+        ),
+    };
+    pipeline::deploy(UI, path, legacy)?;
     println!("Workflow dispatched. Run: gitpilot pipeline status --path <project>");
+    Ok(())
+}
+
+fn store() -> Result<servers::Store> {
+    servers::Store::default_location()
+}
+
+pub fn server_add(
+    name: &str,
+    host: String,
+    user: String,
+    port: u16,
+    method: ConnectMethod,
+    dir: String,
+    replace: bool,
+) -> Result<()> {
+    let entry = store()?.add(
+        name,
+        Server {
+            host,
+            user,
+            port,
+            method,
+            deploy_dir: dir,
+        },
+        replace,
+    )?;
+    println!(
+        "Server {} saved: {} port {} ({}), deploys under {}",
+        entry.name,
+        entry.server.destination(),
+        entry.server.port,
+        entry.server.method,
+        entry.server.deploy_dir
+    );
+    println!("Next: gitpilot server test {}", entry.name);
+    Ok(())
+}
+
+pub fn server_list() -> Result<()> {
+    let list = store()?.list()?;
+    if list.is_empty() {
+        println!("No servers. Add one: gitpilot server add NAME --host HOST --user USER");
+    }
+    for e in list {
+        println!(
+            "{:<12} {:<6} {}:{}  {}",
+            e.name,
+            e.server.method,
+            e.server.destination(),
+            e.server.port,
+            e.server.deploy_dir
+        );
+    }
+    Ok(())
+}
+
+pub fn server_test(name: &str) -> Result<()> {
+    let server = store()?.get(name)?;
+    let check = servers::check(UI, name, &server)?;
+    println!("\nServer {name}: {}", server.destination());
+    println!("  OS        {} {} {}", check.os, check.arch, check.distro);
+    println!("  Docker    {}", check.docker);
+    println!("  Compose   {}", check.compose);
+    println!("  curl      {}", if check.curl { "yes" } else { "missing" });
+    println!(
+        "  sudo      {}",
+        if check.sudo_passwordless {
+            "passwordless"
+        } else {
+            "asks for a password (runner service needs one manual sudo step)"
+        }
+    );
+    println!("  Deploy dir {} ({})", server.deploy_dir, check.deploy_dir);
+    if !check.runners.is_empty() {
+        println!("  Runners   {}", check.runners.join(", "));
+    }
+    if check.ready() {
+        println!("Ready for deployments.");
+    } else {
+        anyhow::bail!("Server {name} is not ready: {}", check.problems.join(" "));
+    }
+    Ok(())
+}
+
+pub fn server_remove(name: &str) -> Result<()> {
+    store()?.remove(name)?;
+    println!("Server {name} removed from this PC (nothing changed on the server or GitHub).");
+    Ok(())
+}
+
+pub fn env_add(
+    path: &Path,
+    name: &str,
+    server_name: &str,
+    auto: bool,
+    approval: bool,
+    health_url: Option<String>,
+) -> Result<()> {
+    let server = store()?.get(server_name)?;
+    let result = gitpilot_core::deploy::add_environment(
+        UI,
+        path,
+        &gitpilot_core::deploy::AddEnvironment {
+            name: name.to_owned(),
+            server_name: server_name.to_owned(),
+            server,
+            auto_deploy: auto,
+            approval,
+            health_url,
+        },
+    )?;
+    let e = &result.environment;
+    println!(
+        "\nEnvironment {} -> server {} ({}){}{}",
+        e.name,
+        e.server,
+        e.method,
+        if e.auto_deploy {
+            ", deploys on every push"
+        } else {
+            ", deploys on demand"
+        },
+        if e.approval && e.github_environment {
+            ", approval required"
+        } else {
+            ""
+        }
+    );
+    if let Some(r) = &result.runner {
+        println!(
+            "Runner {} {} registered for {}",
+            r.label, r.version, r.repository
+        );
+    }
+    for v in &result.github_values {
+        println!("GitHub {v} set");
+    }
+    println!("Workflow regenerated: {}", result.workflow.display());
+    println!(
+        "Next: review deploy/compose.yml, then gitpilot push -m \"Add {} deploy\"",
+        e.name
+    );
+    Ok(())
+}
+
+pub fn env_list(path: &Path) -> Result<()> {
+    let envs = gitpilot_core::deploy::list_environments(path)?;
+    if envs.is_empty() {
+        println!("No environments. Add one: gitpilot env add uat --server <server> --auto");
+    }
+    for e in envs {
+        println!(
+            "{:<10} server {:<10} {:<6} {}{}  health {}",
+            e.name,
+            e.server,
+            e.method,
+            if e.auto_deploy { "auto" } else { "manual" },
+            if e.approval { " +approval" } else { "" },
+            e.health_url
+        );
+    }
+    Ok(())
+}
+
+pub fn env_remove(path: &Path, name: &str) -> Result<()> {
+    let workflow = gitpilot_core::deploy::remove_environment(UI, path, name)?;
+    println!(
+        "Environment {name} removed; workflow regenerated: {}",
+        workflow.display()
+    );
+    println!(
+        "The GitHub environment, its secrets and the server are unchanged (delete them on GitHub if no longer needed)."
+    );
     Ok(())
 }
 

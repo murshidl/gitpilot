@@ -34,6 +34,14 @@ const COMMANDS: &[&str] = &[
     "pipeline_state",
     "pipeline_resync",
     "pipeline_eject",
+    "servers_list",
+    "server_add",
+    "server_remove",
+    "server_test",
+    "env_list",
+    "env_add",
+    "env_remove",
+    "deploy_env",
 ];
 
 fn main() {

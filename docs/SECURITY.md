@@ -86,3 +86,21 @@ Docs: https://docs.github.com/en/actions/reference/security/secure-use
   only for GitPilot's open setup PR with all checks green and always asks (`merge_pr`).
 - Generated workflows start with `# managed-by: gitpilot` and their sha256 is stored in
   gitpilot.toml; hand edits are reported, and files without the marker are never overwritten.
+
+## Servers and deploy environments (v0.5.0)
+
+- GitPilot stores only server name, host, user, port, method and deploy folder on the PC
+  (`servers.toml` next to config.toml). SSH logs in with the user's own key (`BatchMode=yes`, no
+  password prompts, host key pinned on first use with `StrictHostKeyChecking=accept-new`).
+- Remote scripts (test, runner install, deploy-key install) travel on ssh's stdin; the runner
+  registration token and deploy private key never appear in argv, events or logs (`ChildCommand.stdin`
+  is not serialized and its Debug output is redacted).
+- Runner method: refused for public repositories; the runner tarball is verified against the sha256
+  digest GitHub publishes for the release asset (no digest = no install); runner label `gitpilot-<server>`.
+- SSH method: a dedicated ed25519 key per environment, installed with `no-agent-forwarding,
+  no-port-forwarding,no-X11-forwarding,no-pty`; private key and known_hosts are GitHub environment
+  secrets (repository secrets with an `_<ENV>` suffix when the plan has no environments); the local key
+  file is deleted immediately. The deploy job uses `StrictHostKeyChecking=yes` with the pinned host key.
+- Deploy jobs run only from the default branch, after `ci` + `security` and the image scan; production
+  can require a GitHub required-reviewer approval and is always confirmed in red in GitPilot. The GHCR
+  token reaches the server only via `docker login --password-stdin` and is unset/logged out after use.

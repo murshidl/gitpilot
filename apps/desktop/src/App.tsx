@@ -5,6 +5,8 @@ import { CancelButton, useOperation } from "./components";
 import { confirmIsDangerous } from "./logic";
 import Account from "./screens/Account";
 import Actions from "./screens/Actions";
+import Deploy from "./screens/Deploy";
+import Servers from "./screens/Servers";
 import ImportProject from "./screens/ImportProject";
 import NewProject from "./screens/NewProject";
 import Overview from "./screens/Overview";
@@ -13,13 +15,14 @@ import Push from "./screens/Push";
 import Security from "./screens/Security";
 import type { AppInfo, AuthStatus, CommandError, ConfirmRequest, EngineEvent, ProjectRow } from "./types";
 
-type Page = "account" | "projects" | "new" | "import" | "overview" | "push" | "security" | "actions";
+type Page = "account" | "projects" | "new" | "import" | "servers" | "overview" | "push" | "security" | "actions" | "deploy";
 
 const PROJECT_PAGES: [Page, string][] = [
   ["overview", "Overview"],
   ["push", "Push & Sync"],
   ["security", "Security"],
   ["actions", "Actions"],
+  ["deploy", "Deploy"],
 ];
 
 export default function App() {
@@ -129,7 +132,7 @@ export default function App() {
   useEffect(() => {
     const go = (e: Event) => {
       const target = (e as CustomEvent<string>).detail;
-      if (target === "account" || target === "projects") setPage(target);
+      if (target === "account" || target === "projects" || target === "servers") setPage(target);
     };
     window.addEventListener("gitpilot:goto", go);
     return () => window.removeEventListener("gitpilot:goto", go);
@@ -161,6 +164,9 @@ export default function App() {
         </button>
         <button className={`nav sub ${page === "import" ? "active" : ""}`} onClick={() => setPage("import")}>
           Add existing
+        </button>
+        <button className={`nav ${page === "servers" ? "active" : ""}`} onClick={() => setPage("servers")}>
+          Servers
         </button>
         {selected && (
           <div className="project-nav">
@@ -212,6 +218,9 @@ export default function App() {
         <div className={show("new")}>
           <NewProject info={info} loggedIn={!!auth?.logged_in} onCreated={refreshProjects} onOpenProject={openProjectPath} />
         </div>
+        <div className={show("servers")}>
+          <Servers active={page === "servers"} />
+        </div>
         <div className={show("import")}>
           <ImportProject active={page === "import"} onRegistered={refreshProjects} onOpenProject={openProjectPath} />
         </div>
@@ -233,13 +242,24 @@ export default function App() {
               <div className={shown("actions")}>
                 <Actions project={p} warmSince={warmSince} active={current && page === "actions"} />
               </div>
+              <div className={shown("deploy")}>
+                <Deploy
+                  project={p}
+                  active={current && page === "deploy"}
+                  onDeployed={() => setWarmSince(Date.now())}
+                  onGoto={(target) => setPage(target)}
+                />
+              </div>
             </div>
           );
         })}
       </main>
       {current && (
         <div className="modal-backdrop">
-          <div className={`modal ${confirmIsDangerous(current.confirmation.kind) ? "danger-card" : ""}`} role="dialog">
+          <div
+            className={`modal ${confirmIsDangerous(current.confirmation.kind, current.confirmation.prompt) ? "danger-card" : ""}`}
+            role="dialog"
+          >
             <h2>Confirm</h2>
             <p>{current.confirmation.prompt}</p>
             {current.confirmation.kind === "merge_pr" && (

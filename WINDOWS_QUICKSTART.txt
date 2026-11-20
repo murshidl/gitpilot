@@ -81,4 +81,15 @@ CREATE AND IMPORT (v0.5.0)
   gitpilot project pr --path "C:\path\to\existing" --merge         (only when every check is green)
   The import refuses a dirty working tree and blocks on tracked .env/key files or secrets.
 
+SERVERS AND DEPLOY ENVIRONMENTS (v0.5.0)
+  Needs the OpenSSH client (Settings > System > Optional features) and your SSH key on the server:
+    type $env:USERPROFILE\.ssh\id_ed25519.pub | ssh deploy@10.0.0.15 "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys"
+  gitpilot server add uat --host 10.0.0.15 --user deploy --method runner
+  gitpilot server test uat
+  cd C:\path\to\project (has a Dockerfile)
+  gitpilot env add uat --server uat --auto --health-url http://127.0.0.1:3000/health
+  gitpilot push -m "Add uat deploy"
+  gitpilot deploy uat
+  In the app: Servers (add, test) and the project's Deploy screen.
+
 READ: README.md and docs/CI_CD_GUIDE.md

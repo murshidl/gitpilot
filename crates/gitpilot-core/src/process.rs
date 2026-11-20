@@ -50,6 +50,23 @@ pub fn output(program: &str, args: &[&str], cwd: Option<&Path>) -> Result<Output
         .with_context(|| format!("Could not start {program}. Is it installed and in PATH?"))
 }
 
+/// Like [`output`] with `stdin` written to the child (never part of argv).
+pub fn output_with_stdin(program: &str, args: &[String], stdin: &[u8]) -> Result<Output> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = command(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("Could not start {program}. Is it installed and in PATH?"))?;
+    if let Some(mut pipe) = child.stdin.take() {
+        let _ = pipe.write_all(stdin);
+    }
+    Ok(child.wait_with_output()?)
+}
+
 pub fn capture(program: &str, args: &[&str], cwd: Option<&Path>) -> Result<String> {
     let result = output(program, args, cwd)?;
     if !result.status.success() {

@@ -391,7 +391,7 @@ fn fail(id: &'static str, title: impl Into<String>, detail: Option<String>) -> C
     }
 }
 
-const NPM_DEFAULT_TEST: &str = "echo \"Error: no test specified\"";
+use crate::pipeline::NPM_DEFAULT_TEST;
 
 /// Read-only analysis. Nothing is written (git runs with `--no-optional-locks`, no fetch).
 pub fn analyze(path: &Path) -> Result<HealthReport> {
@@ -957,18 +957,30 @@ fn would_commit(path: &Path) -> Option<Vec<String>> {
 /// because it may be source rather than build output. Returns the rules added.
 pub fn add_gitignore_rules(path: &Path) -> Result<Vec<String>> {
     let path = util::project_path(Some(path.to_path_buf()))?;
-    let file = path.join(".gitignore");
-    let existing = fs::read_to_string(&file).unwrap_or_default();
-    let rules: Vec<String> = gitignore_suggestions(&path)
+    let rules = gitignore_rules_to_add(&path);
+    append_gitignore(&path, &rules)?;
+    Ok(rules)
+}
+
+/// Missing baseline rules, minus `dist/` / `build/` when such a folder exists (it may be
+/// source rather than build output).
+fn gitignore_rules_to_add(path: &Path) -> Vec<String> {
+    gitignore_suggestions(path)
         .into_iter()
         .filter(|r| {
             !(matches!(r.as_str(), "dist/" | "build/")
                 && path.join(r.trim_end_matches('/')).is_dir())
         })
-        .collect();
+        .collect()
+}
+
+/// Appends `rules` under a GitPilot header (existing lines and line endings kept).
+fn append_gitignore(path: &Path, rules: &[String]) -> Result<()> {
     if rules.is_empty() {
-        return Ok(rules);
+        return Ok(());
     }
+    let file = path.join(".gitignore");
+    let existing = fs::read_to_string(&file).unwrap_or_default();
     let eol = if existing.contains("\r\n") {
         "\r\n"
     } else {
@@ -985,12 +997,11 @@ pub fn add_gitignore_rules(path: &Path) -> Result<Vec<String>> {
         "# GitPilot baseline (added by GitPilot: keeps secrets and build output off GitHub)",
     );
     text.push_str(eol);
-    for rule in &rules {
+    for rule in rules {
         text.push_str(rule);
         text.push_str(eol);
     }
-    fs::write(&file, text).with_context(|| format!("Could not write {}", file.display()))?;
-    Ok(rules)
+    fs::write(&file, text).with_context(|| format!("Could not write {}", file.display()))
 }
 
 /// Baseline rules missing from `.gitignore`.
@@ -1020,6 +1031,9 @@ pub struct Proposal {
     pub writes: Vec<String>,
     /// Workflow files removed (take-over only).
     pub deletions: Vec<String>,
+    /// Baseline rules appended to `.gitignore` in the setup pull request (pull request
+    /// route only: the user's folder is never changed outside GitPilot's branch).
+    pub gitignore_additions: Vec<String>,
     pub branch: String,
     /// Base branch of the pull request (`None` for the publish route).
     pub base: Option<String>,
@@ -1103,6 +1117,14 @@ fn build_proposal(
     if workflow_yaml.is_some() {
         writes.push(WORKFLOW_FILE.to_owned());
     }
+    let gitignore_additions = if route == ApplyRoute::PullRequest {
+        gitignore_rules_to_add(path)
+    } else {
+        Vec::new()
+    };
+    if !gitignore_additions.is_empty() {
+        writes.push(".gitignore".to_owned());
+    }
     let deletions = if mode == CiMode::TakeOver {
         workflows
             .iter()
@@ -1126,6 +1148,7 @@ fn build_proposal(
         workflow_yaml,
         writes,
         deletions,
+        gitignore_additions,
         branch: SETUP_BRANCH.to_owned(),
         base: (route == ApplyRoute::PullRequest).then(|| base.to_owned()),
         pins,
@@ -1385,6 +1408,13 @@ fn write_gitpilot_files(path: &Path, proposal: &Proposal) -> Result<Vec<PathBuf>
         }
         util::safe_write(&workflow, yaml, true)?;
     }
+    if !proposal.gitignore_additions.is_empty() {
+        let ignore = path.join(".gitignore");
+        if !ignore.exists() {
+            created.push(ignore);
+        }
+        append_gitignore(path, &proposal.gitignore_additions)?;
+    }
     Ok(created)
 }
 
@@ -1491,22 +1521,30 @@ fn apply_pull_request(
         )?;
         let pushed_branch = git::push_branch(ui, path, SETUP_BRANCH, &base)?;
         pushed = true;
+        let workflow_line = if proposal.workflow_yaml.is_some() {
+            "- `.github/workflows/gitpilot.yml`: generated workflow (SHA-pinned actions, security scan job)\n"
+        } else {
+            ""
+        };
+        let ignore_line = if proposal.gitignore_additions.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "- `.gitignore`: adds {}\n",
+                proposal.gitignore_additions.join(" ")
+            )
+        };
+        let removed_line = if proposal.deletions.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "- removes old workflows (still in history): {}\n",
+                proposal.deletions.join(", ")
+            )
+        };
         let body = format!(
-            "Adds GitPilot's CI/CD setup (mode: {}).\n\n- `gitpilot.toml`: pipeline + security settings\n{}{}\nGenerated workflows start with `# managed-by: gitpilot`; GitPilot detects hand edits (re-sync or eject).\n\nCreated by GitPilot. Merge when the checks are green.",
+            "Adds GitPilot's CI/CD setup (mode: {}).\n\n- `gitpilot.toml`: pipeline + security settings\n{workflow_line}{ignore_line}{removed_line}\nGenerated workflows start with `# managed-by: gitpilot`; GitPilot detects hand edits (re-sync or eject).\n\nCreated by GitPilot. Merge when the checks are green.",
             request.mode,
-            if proposal.workflow_yaml.is_some() {
-                "- `.github/workflows/gitpilot.yml`: generated workflow (SHA-pinned actions, security scan job)\n"
-            } else {
-                ""
-            },
-            if proposal.deletions.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "- removes old workflows (still in history): {}\n",
-                    proposal.deletions.join(", ")
-                )
-            }
         );
         let label = format!("gh pr create {SETUP_BRANCH} -> {base}");
         ui.step_started(StepKind::PullRequest, &label);

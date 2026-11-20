@@ -42,7 +42,16 @@ export default function ImportProject({
       const r = await api.analyze(row.path);
       setReport(r);
       setMode(defaultMode(r));
-      setStage("report");
+      // An open GitPilot setup PR from an earlier run: continue there (checks, merge)
+      // instead of offering a second apply that would fail on the existing branch.
+      const open =
+        r.route === "pull_request" ? await api.prStatus(row.path, null).catch(() => null) : null;
+      if (open && open.state === "OPEN") {
+        setPr(open);
+        setStage("pr");
+      } else {
+        setStage("report");
+      }
     } catch (e) {
       setError(e as CommandError);
     } finally {
@@ -85,6 +94,7 @@ export default function ImportProject({
     try {
       // Registered first, so every later command works on a known project.
       const row = await api.addProject(picked);
+      setAddedRules(null);
       setProject(row);
       onRegistered();
       await analyze(row);
@@ -97,6 +107,7 @@ export default function ImportProject({
     setError(null);
     const row = await op.run<ProjectRow>((on, id) => api.cloneProject(repo.trim(), on, id));
     if (row) {
+      setAddedRules(null);
       setProject(row);
       onRegistered();
       await analyze(row);
@@ -256,7 +267,13 @@ export default function ImportProject({
           {report.secret_findings.length > 0 && (
             <FindingsTable findings={report.secret_findings} projectPath={report.path} showFix={false} />
           )}
-          {report.gitignore_suggestions.length > 0 && (
+          {report.gitignore_suggestions.length > 0 && report.route === "pull_request" && (
+            <div className="banner info small-text" data-testid="gitignore-in-pr">
+              {report.gitignore_suggestions.length} missing .gitignore rule(s) will be added in the setup pull request.
+              Your folder is not changed.
+            </div>
+          )}
+          {report.gitignore_suggestions.length > 0 && report.route === "publish" && (
             <div className="card inner" data-testid="gitignore-fix">
               <div className="small-text">
                 .gitignore is missing {report.gitignore_suggestions.length} of GitPilot's rules. Adding them keeps .env files,

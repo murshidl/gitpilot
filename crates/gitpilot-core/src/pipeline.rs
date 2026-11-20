@@ -61,6 +61,9 @@ fn yarn_berry(project: &Path) -> bool {
         .is_some_and(|major| major >= 2)
 }
 
+/// The `test` script `npm init` writes; it always exits 1.
+pub const NPM_DEFAULT_TEST: &str = "echo \"Error: no test specified\"";
+
 fn node_scripts(project: &Path) -> Result<Value> {
     let contents = fs::read_to_string(project.join("package.json"))?;
     Ok(serde_json::from_str(&contents)?)
@@ -123,11 +126,11 @@ fn steps(project: &Path, kind: ProjectKind) -> Result<Vec<Step>> {
             };
             let package = node_scripts(project)?;
             for script in ["typecheck", "lint", "test", "build"] {
-                if package["scripts"]
-                    .get(script)
-                    .and_then(Value::as_str)
-                    .is_some()
-                {
+                let command = package["scripts"].get(script).and_then(Value::as_str);
+                // `npm init`'s placeholder test always fails: it is not a test.
+                let placeholder =
+                    script == "test" && command.is_some_and(|c| c.starts_with(NPM_DEFAULT_TEST));
+                if command.is_some() && !placeholder {
                     jobs.push(Step::new(
                         match script {
                             "typecheck" => "TypeScript check",
@@ -1889,6 +1892,34 @@ mod tests {
         let ui = RecordingUi::answering(false);
         run_local(&ui, tmp.path(), true).unwrap();
         assert!(ui.confirmations().is_empty(), "--yes skips the prompt");
+    }
+
+    #[test]
+    fn npm_init_placeholder_test_script_is_not_run_in_ci() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(
+            tmp.path().join("package.json"),
+            r#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"}}"#,
+        )
+        .unwrap();
+        fs::write(tmp.path().join("package-lock.json"), "{}").unwrap();
+        let names: Vec<String> = steps(tmp.path(), ProjectKind::Node)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.name.to_owned())
+            .collect();
+        assert_eq!(names, ["Install dependencies"]);
+        fs::write(
+            tmp.path().join("package.json"),
+            r#"{"scripts":{"test":"node --test"}}"#,
+        )
+        .unwrap();
+        let names: Vec<String> = steps(tmp.path(), ProjectKind::Node)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.name.to_owned())
+            .collect();
+        assert_eq!(names, ["Install dependencies", "Tests"]);
     }
 
     #[test]

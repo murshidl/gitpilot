@@ -487,7 +487,14 @@ fn side_by_side_import_opens_a_pr_with_only_gitpilot_files() {
     };
     assert_eq!(pr.number, 7);
     assert_eq!(base, "main");
-    assert_eq!(files, ["gitpilot.toml", ".github/workflows/gitpilot.yml"]);
+    assert_eq!(
+        files,
+        [
+            "gitpilot.toml",
+            ".github/workflows/gitpilot.yml",
+            ".gitignore"
+        ]
+    );
     assert!(deletions.is_empty());
     // Default branch untouched on the remote; the branch holds exactly GitPilot's files.
     assert_eq!(git_out(bare.path(), &["rev-parse", "main"]), main_before);
@@ -497,8 +504,15 @@ fn side_by_side_import_opens_a_pr_with_only_gitpilot_files() {
     );
     assert_eq!(
         changed,
-        "A\t.github/workflows/gitpilot.yml\nA\tgitpilot.toml"
+        "A\t.github/workflows/gitpilot.yml\nM\t.gitignore\nA\tgitpilot.toml"
     );
+    // Missing baseline rules travel in the PR; existing lines are kept.
+    let ignore = git_out(bare.path(), &["show", "gitpilot/setup:.gitignore"]);
+    assert!(
+        ignore.starts_with("node_modules/\n\n# GitPilot baseline"),
+        "{ignore}"
+    );
+    assert!(ignore.contains("\n.env\n") && ignore.contains("\n!.env.example\n"));
     assert_eq!(
         git_out(bare.path(), &["rev-parse", "gitpilot/setup~1"]),
         main_before
@@ -507,6 +521,10 @@ fn side_by_side_import_opens_a_pr_with_only_gitpilot_files() {
     assert_eq!(git_out(d, &["branch", "--show-current"]), "main");
     assert!(git_out(d, &["status", "--porcelain"]).is_empty());
     assert!(!d.join("gitpilot.toml").exists());
+    assert_eq!(
+        fs::read_to_string(d.join(".gitignore")).unwrap(),
+        "node_modules/\n"
+    );
     let log = calls(dir);
     assert!(
         log.contains("pr create --repo tester/app --base main --head gitpilot/setup"),
@@ -514,7 +532,7 @@ fn side_by_side_import_opens_a_pr_with_only_gitpilot_files() {
     );
     assert_eq!(ui.confirmations()[0].kind, ConfirmKind::CommitAndPush);
     assert!(ui.has(|e| matches!(e, Event::PullRequestOpened { number: 7, .. })));
-    assert!(ui.has(|e| matches!(e, Event::StagedFiles { files } if files.len() == 2)));
+    assert!(ui.has(|e| matches!(e, Event::StagedFiles { files } if files.len() == 3)));
     let yaml = git_out(
         bare.path(),
         &["show", "gitpilot/setup:.github/workflows/gitpilot.yml"],
@@ -533,7 +551,7 @@ fn side_by_side_import_opens_a_pr_with_only_gitpilot_files() {
 }
 
 #[test]
-fn take_over_removes_only_workflow_files_and_keep_writes_only_config() {
+fn take_over_removes_only_workflow_files_and_keep_writes_no_workflow() {
     let (_g, dir) = fake();
     fs::write(dir.join("pr.json"), pr_json("gitpilot/setup", "")).unwrap();
     let repo = repo_with(&[
@@ -555,7 +573,7 @@ fn take_over_removes_only_workflow_files_and_keep_writes_only_config() {
     );
     assert_eq!(
         changed,
-        "D\t.github/workflows/ci.yml\nD\t.github/workflows/deploy.yaml\nA\t.github/workflows/gitpilot.yml\nA\tgitpilot.toml"
+        "D\t.github/workflows/ci.yml\nD\t.github/workflows/deploy.yaml\nA\t.github/workflows/gitpilot.yml\nA\t.gitignore\nA\tgitpilot.toml"
     );
 
     reset(dir);
@@ -577,7 +595,7 @@ fn take_over_removes_only_workflow_files_and_keep_writes_only_config() {
             bare.path(),
             &["diff", "--name-status", "main", "gitpilot/setup"]
         ),
-        "A\tgitpilot.toml"
+        "A\t.gitignore\nA\tgitpilot.toml"
     );
 }
 
@@ -648,6 +666,10 @@ fn cancelled_commit_rolls_back_the_setup_branch() {
     assert!(error::find::<Cancelled>(&err).is_some());
     assert_eq!(git_out(repo.path(), &["branch", "--show-current"]), "main");
     assert!(git_out(repo.path(), &["status", "--porcelain"]).is_empty());
+    assert!(
+        !repo.path().join(".gitignore").exists(),
+        "created .gitignore removed"
+    );
     assert!(git_out(repo.path(), &["branch", "--list", "gitpilot/setup"]).is_empty());
     assert!(git_out(bare.path(), &["branch", "--list", "gitpilot/setup"]).is_empty());
     assert!(!calls(dir).contains("pr create"));

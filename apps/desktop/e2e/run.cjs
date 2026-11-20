@@ -229,7 +229,7 @@ async function main() {
           return { route: "pull_request", pr: pr("OPEN", "pending"), branch: "gitpilot/setup", base: "main", files: ["gitpilot.toml"], deletions: [], history_scanned: true };
         };
         let polls = 0;
-        H.pr_status = async () => (++polls >= 1 ? pr("OPEN", "success") : pr("OPEN", "pending"));
+        H.pr_status = async ({ number }) => (number === null ? null : ++polls >= 1 ? pr("OPEN", "success") : pr("OPEN", "pending"));
         H.pr_merge = async ({ opId }) => {
           const yes = await window.__mock.confirm(opId, "merge_pr", "Squash-merge PR #12 (gitpilot/setup -> main) into murshidl/shop and delete the branch?");
           if (!yes) throw { kind: "cancelled", message: "Cancelled" };
@@ -247,6 +247,9 @@ async function main() {
       await page.screenshot({ path: path.join(SHOTS, "import-blocked.png") });
       await page.click("button:text-is('Re-analyze')");
       await page.waitForSelector("text=No tests found");
+      // Repo already on GitHub: rules travel in the setup PR; no button that writes into the folder.
+      await page.waitForSelector("[data-testid=gitignore-in-pr]");
+      assert(!(await page.isVisible("text=Add rules to .gitignore")), "no fix button on the PR route");
       await page.click("text=Next: CI mode");
       await page.waitForSelector("[data-testid=proposal] >> text=+ .github/workflows/gitpilot.yml");
       await page.click("text=take-over");
@@ -500,6 +503,26 @@ async function main() {
       await page.click("text=Open pull request");
       await page.waitForSelector("[data-testid=pr-8] >> text=Release");
       await page.screenshot({ path: path.join(SHOTS, "branches-release.png") });
+      await page.close();
+    });
+
+    await check("re-opening a project with an open setup PR jumps to that PR (no second apply)", async () => {
+      const page = await newPage(browser);
+      await page.evaluate((rep) => {
+        const H = window.__mock.handlers;
+        H["plugin:dialog|open"] = async () => "C:\\P\\shop";
+        H.project_add = async () => ({ label: "Public/shop", group: "Public", name: "shop", path: "C:\\P\\Public\\shop", kind: "node", kind_label: "Node" });
+        H.import_analyze = async () => rep;
+        H.pr_status = async ({ number }) =>
+          number === null || number === 12
+            ? { repository: "murshidl/shop", number: 12, url: "https://github.com/murshidl/shop/pull/12", state: "OPEN", title: "Add GitPilot CI/CD", head: "gitpilot/setup", base: "main", mergeable: "MERGEABLE", checks: [{ name: "GitPilot CI/CD / ci", status: "completed", conclusion: "success", url: "u" }], checks_state: "success" }
+            : null;
+      }, report({}));
+      await page.click("button.nav:has-text('Add existing')");
+      await page.click("text=Choose folder…");
+      await page.waitForSelector("text=Pull request #12");
+      assert(!(await page.isVisible("button:has-text('Next: CI mode')")), "no second apply");
+      assert(await page.isEnabled("button:has-text('Merge')"), "merge enabled");
       await page.close();
     });
 

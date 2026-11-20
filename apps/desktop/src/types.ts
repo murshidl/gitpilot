@@ -279,6 +279,8 @@ export interface Proposal {
   workflow_yaml: string | null;
   writes: string[];
   deletions: string[];
+  /** Rules appended to .gitignore in the setup pull request (PR route only). */
+  gitignore_additions?: string[];
   branch: string;
   base: string | null;
   pins: PinStatus[];

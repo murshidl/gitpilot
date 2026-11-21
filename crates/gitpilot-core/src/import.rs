@@ -728,7 +728,12 @@ pub fn analyze(path: &Path) -> Result<HealthReport> {
             checks.push(ok(
                 "clean",
                 format!(
-                    "Working tree clean on {}",
+                    "{} on {}",
+                    if git.line_ending_files.is_empty() {
+                        "Working tree clean"
+                    } else {
+                        "No real uncommitted changes (only line endings)"
+                    },
                     git.branch.as_deref().unwrap_or("(detached HEAD)")
                 ),
             ));

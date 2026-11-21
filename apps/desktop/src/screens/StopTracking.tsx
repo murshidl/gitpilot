@@ -81,6 +81,7 @@ export default function StopTracking({
     if (out) {
       setDone(out);
       setItems([]);
+      setQuery("");
       load();
       onDone?.(out);
     }

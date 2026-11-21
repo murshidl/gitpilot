@@ -24,7 +24,7 @@ export default function Branches({
   const [title, setTitle] = useState("");
   const [merged, setMerged] = useState<MergeOutcome | null>(null);
   const [notes, setNotes] = useState<string[]>([]);
-  const [updateBase, setUpdateBase] = useState("");
+  const [updatePick, setUpdatePick] = useState("");
   const [mode, setMode] = useState<UpdateMode>("merge");
   const [info, setInfo] = useState<UpdateInfo | null>(null);
   const [update, setUpdate] = useState<UpdateOutcome | null>(null);
@@ -33,6 +33,9 @@ export default function Branches({
   // Bumped after every operation so the merge/rebase state is read again.
   const [tick, setTick] = useState(0);
   const op = useOperation();
+  const autoBase = list ? (list.has_develop && list.current !== "develop" ? "develop" : list.default_branch) : "";
+  const updateBase = updatePick || autoBase;
+  const setUpdateBase = (b: string) => setUpdatePick(b === autoBase ? "" : b);
 
   const load = useCallback(async () => {
     setError(null);
@@ -44,9 +47,9 @@ export default function Branches({
       // "" = the current branch (follows switches); an explicit other branch is kept.
       setHead((h) => (h && h !== current && l!.branches.some((b) => b.name === h) ? h : ""));
       setFrom((f) => (f && l!.branches.some((b) => b.name === f) ? f : l!.has_develop ? "develop" : l!.default_branch));
-      setUpdateBase((u) =>
-        u && l!.branches.some((b) => b.name === u) && u !== current ? u : l!.has_develop && current !== "develop" ? "develop" : l!.default_branch,
-      );
+      // "" = automatic (develop for feature branches, else the default branch); an explicit
+      // choice is kept while it is valid.
+      setUpdatePick((u) => (u && u !== current && l!.branches.some((b) => b.name === u) ? u : ""));
     } catch (e) {
       setError(e as CommandError);
     }
@@ -329,7 +332,7 @@ export default function Branches({
                     Push (force-with-lease)
                   </button>
                 ) : (
-                  <button className="small primary" disabled={op.running} onClick={push}>
+                  <button className="small primary" disabled={op.running} onClick={() => push().then(() => setUpdate(null))}>
                     Push branch
                   </button>
                 )}

@@ -307,7 +307,7 @@ describe("branches + CI badge", () => {
 
 // ---------------------------------------------------------------- v0.5.1
 
-import { branchSyncText, openableHint, prBaseFor, stderrIsError, STEP_TITLES as TITLES, canApply as canApplyReport } from "./logic";
+import { stripAnsi, branchSyncText, openableHint, prBaseFor, stderrIsError, STEP_TITLES as TITLES, canApply as canApplyReport } from "./logic";
 
 describe("v0.5.1 logic", () => {
   it("does not show git progress on stderr as errors", () => {
@@ -372,5 +372,11 @@ describe("v0.5.1 logic", () => {
     const base = { blocking: false, checks: [{ id: "empty_repo", level: "fail", title: "", detail: null }] };
     expect(canApplyReport({ ...base, route: "publish_into" } as never)).toBe(true);
     expect(canApplyReport({ ...base, route: "pull_request" } as never)).toBe(false);
+  });
+});
+
+describe("log text", () => {
+  it("strips terminal colour codes", () => {
+    expect(stripAnsi("Creating a new Next.js app in \x1b[32mC:\\x\x1b[39m.")).toBe("Creating a new Next.js app in C:\\x.");
   });
 });

@@ -369,6 +369,9 @@ fn line_ending_only_changes_are_detected() {
     fs::write(d.join("real.txt"), "y\n").unwrap();
     let eol = gp_git::eol_only_changes(d).unwrap();
     assert_eq!(eol, vec!["crlf.txt"]);
+    // The first status line keeps its leading status column (v0.5.0 trimmed it).
+    let status = gp_git::status(d).unwrap();
+    assert!(status.changes.starts_with(" M "), "{:?}", status.changes);
     let report = import::analyze(d).unwrap();
     assert!(
         report

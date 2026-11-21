@@ -371,3 +371,9 @@ export function mergeMethodLabel(head: string, base: string, defaultBranch: stri
 export function canMergeAny(pr: PrInfo | null): boolean {
   return !!pr && pr.state === "OPEN" && pr.checks_state === "success" && pr.mergeable !== "CONFLICTING";
 }
+
+/** Terminal colour codes (create-next-app, docker) are not shown as text. */
+export function stripAnsi(line: string): string {
+  // eslint-disable-next-line no-control-regex
+  return line.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+}

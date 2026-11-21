@@ -83,7 +83,16 @@ pub fn status(path: &Path) -> Result<GitStatus> {
     require_repo(path)?;
     let branch = current_branch(path).unwrap_or_else(|_| "(detached HEAD)".to_owned());
     let remote = origin(path)?.unwrap_or_else(|| "(not linked)".to_owned());
-    let state = git(&["status", "--short"], path)?;
+    // Not `git()`: trimming would eat the first line's leading status column
+    // (" M file" -> "M file", shown as file "ile" by front ends).
+    let out = process::output("git", &["status", "--short"], Some(path))?;
+    if !out.status.success() {
+        bail!(
+            "git status failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let state = String::from_utf8_lossy(&out.stdout).trim_end().to_owned();
     Ok(GitStatus {
         directory: path.to_path_buf(),
         branch,

@@ -1291,7 +1291,7 @@ dependencies = [
 
 [[package]]
 name = "gitpilot-app"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "dunce",
@@ -1307,7 +1307,7 @@ dependencies = [
 
 [[package]]
 name = "gitpilot-cli"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1319,12 +1319,13 @@ dependencies = [
 
 [[package]]
 name = "gitpilot-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "anyhow",
  "clap",
  "directories",
  "dunce",
+ "getrandom 0.3.4",
  "globset",
  "regex",
  "serde",

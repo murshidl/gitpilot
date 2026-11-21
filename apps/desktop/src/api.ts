@@ -25,6 +25,16 @@ import type {
   TemplateInfo,
   ValidateReport,
   Visibility,
+  LocalPlan,
+  LocalResult,
+  LocalStatus,
+  RunFailure,
+  UntrackOutcome,
+  UntrackPlan,
+  UntrackSuggestion,
+  UpdateInfo,
+  UpdateMode,
+  UpdateOutcome,
   AuthStatus,
   CommandError,
   EngineEvent,
@@ -172,8 +182,34 @@ export const api = {
   pushBranch: (path: string, on: OnEvent, opId?: string) => runOp<string>("branch_push", { path }, on, opId),
   setupDevelop: (path: string, on: OnEvent, opId?: string) => runOp<DevelopSetup>("develop_setup", { path }, on, opId),
   prs: (path: string) => call<PrInfo[]>("prs_list", { path }),
-  openPr: (path: string, base: string, title: string | null, on: OnEvent, opId?: string) =>
-    runOp<PrInfo>("pr_open", { path, base, title }, on, opId),
+  openPr: (path: string, base: string, title: string | null, head: string | null, on: OnEvent, opId?: string) =>
+    runOp<PrInfo>("pr_open", { path, base, title, head }, on, opId),
   mergeBranchPr: (path: string, number: number, on: OnEvent, opId?: string) =>
     runOp<MergeOutcome>("pr_merge_branch", { path, number }, on, opId),
+
+  // v0.5.1
+  runFailure: (path: string, runId: number | null) => call<RunFailure>("run_failure", { path, runId }),
+  untrackSuggestions: (path: string) => call<UntrackSuggestion[]>("untrack_suggestions", { path }),
+  untrackSearch: (path: string, query: string) => call<string[]>("untrack_search", { path, query }),
+  untrackPlan: (path: string, items: string[]) => call<UntrackPlan>("untrack_plan", { path, items }),
+  untrack: (path: string, items: string[], message: string, on: OnEvent, opId?: string) =>
+    runOp<UntrackOutcome>("untrack_apply", { path, items, message }, on, opId),
+  updateInfo: (path: string, base: string | null) => call<UpdateInfo>("update_info", { path, base }),
+  updateFrom: (path: string, base: string, mode: UpdateMode, on: OnEvent, opId?: string) =>
+    runOp<UpdateOutcome>("branch_update", { path, base, mode }, on, opId),
+  continueUpdate: (path: string, on: OnEvent, opId?: string) => runOp<UpdateOutcome>("branch_continue", { path }, on, opId),
+  abortUpdate: (path: string, on: OnEvent, opId?: string) => runOp<UpdateMode>("branch_abort", { path }, on, opId),
+  forcePush: (path: string, on: OnEvent, opId?: string) => runOp<string>("branch_force_push", { path }, on, opId),
+  deleteLocalBranch: (path: string, name: string, on: OnEvent, opId?: string) =>
+    runOp<void>("branch_delete_local", { path, name }, on, opId),
+  localPlan: (path: string) => call<LocalPlan>("local_plan", { path }),
+  localUp: (
+    args: { path: string; postgres: boolean; writeFiles: boolean; port: number | null },
+    on: OnEvent,
+    opId?: string,
+  ) => runOp<LocalResult>("local_up", args, on, opId),
+  localStatus: (path: string) => call<LocalStatus>("local_status", { path }),
+  localLogs: (path: string, tail = 200) => call<string[]>("local_logs", { path, tail }),
+  localDown: (path: string, on: OnEvent, opId?: string) => runOp<void>("local_down", { path }, on, opId),
+  fixLineEndings: (path: string) => call<string | null>("import_fix_line_endings", { path }),
 };

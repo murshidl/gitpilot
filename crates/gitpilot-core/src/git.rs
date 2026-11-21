@@ -83,7 +83,16 @@ pub fn status(path: &Path) -> Result<GitStatus> {
     require_repo(path)?;
     let branch = current_branch(path).unwrap_or_else(|_| "(detached HEAD)".to_owned());
     let remote = origin(path)?.unwrap_or_else(|| "(not linked)".to_owned());
-    let state = git(&["status", "--short"], path)?;
+    // Not `git()`: trimming would eat the first line's leading status column
+    // (" M file" -> "M file", shown as file "ile" by front ends).
+    let out = process::output("git", &["status", "--short"], Some(path))?;
+    if !out.status.success() {
+        bail!(
+            "git status failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let state = String::from_utf8_lossy(&out.stdout).trim_end().to_owned();
     Ok(GitStatus {
         directory: path.to_path_buf(),
         branch,
@@ -96,7 +105,7 @@ fn has_commit(path: &Path) -> Result<bool> {
     process::succeeded("git", &["rev-parse", "--verify", "HEAD"], Some(path))
 }
 
-fn has_staged_changes(path: &Path) -> Result<bool> {
+pub(crate) fn has_staged_changes(path: &Path) -> Result<bool> {
     Ok(!process::succeeded(
         "git",
         &["diff", "--cached", "--quiet"],
@@ -108,7 +117,7 @@ fn has_uncommitted_changes(path: &Path) -> Result<bool> {
     Ok(!git(&["status", "--porcelain"], path)?.is_empty())
 }
 
-fn commit_if_needed(ui: &dyn Ui, path: &Path, message: &str) -> Result<()> {
+pub(crate) fn commit_if_needed(ui: &dyn Ui, path: &Path, message: &str) -> Result<()> {
     if has_staged_changes(path)? {
         ui.step_started(StepKind::Commit, message);
         let result = git_visible(ui, &["commit", "-m", message], path)
@@ -452,7 +461,20 @@ pub fn ensure_workflow_scope_if_needed(path: &Path) -> Result<()> {
 
 /// Working-tree changes as `git status --short` lines (read-only: no index refresh).
 pub fn dirty_files(path: &Path) -> Result<Vec<String>> {
-    let out = git(&["--no-optional-locks", "status", "--porcelain=v1"], path)?;
+    // Not `git()`: it trims the output, which would eat the first line's leading
+    // status column (" M file" -> "M file").
+    let out = process::output(
+        "git",
+        &["--no-optional-locks", "status", "--porcelain=v1"],
+        Some(path),
+    )?;
+    if !out.status.success() {
+        bail!(
+            "git status failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let out = String::from_utf8_lossy(&out.stdout);
     Ok(out
         .lines()
         .filter(|l| !l.trim().is_empty())
@@ -585,6 +607,150 @@ pub fn push_branch(ui: &dyn Ui, path: &Path, branch: &str, base: &str) -> Result
     let label = format!("git push -u origin {branch}");
     ui.step_started(StepKind::Push, &label);
     let result = git_visible(ui, &["push", "-u", "origin", branch], path);
+    ui.step_finished(StepKind::Push, &label, result.is_ok());
+    result?;
+    Ok(Pushed {
+        branch: branch.to_owned(),
+        history_scanned,
+    })
+}
+
+// ------------------------------------------------------------------ v0.5.1 helpers
+
+/// Files whose working-tree change is only CRLF/LF line endings (e.g. after a clone on
+/// Windows with `core.autocrlf`): modified per `git diff`, but identical when CR at end
+/// of line is ignored. Read-only.
+pub fn eol_only_changes(path: &Path) -> Result<Vec<String>> {
+    let names = process::output(
+        "git",
+        &["--no-optional-locks", "diff", "--name-only", "-z"],
+        Some(path),
+    )?;
+    if !names.status.success() {
+        return Ok(vec![]);
+    }
+    let modified = split_z(&names.stdout);
+    if modified.is_empty() {
+        return Ok(vec![]);
+    }
+    // --numstat honours --ignore-cr-at-eol (a file with EOL-only changes is not listed);
+    // --name-only does not.
+    let real = process::output(
+        "git",
+        &[
+            "--no-optional-locks",
+            "diff",
+            "--ignore-cr-at-eol",
+            "--numstat",
+            "-z",
+        ],
+        Some(path),
+    )?;
+    let real: Vec<String> = split_z(&real.stdout)
+        .into_iter()
+        .filter_map(|entry| entry.splitn(3, '\t').nth(2).map(str::to_owned))
+        .collect();
+    Ok(modified.into_iter().filter(|f| !real.contains(f)).collect())
+}
+
+/// Does origin (a GitHub repository) have any branch? `None` = unknown (offline, no
+/// origin). Only asks the network when there are no remote-tracking branches at all.
+pub fn remote_has_branches(path: &Path) -> Option<bool> {
+    origin(path).ok().flatten()?;
+    let local = process::capture(
+        "git",
+        &[
+            "for-each-ref",
+            "--count=1",
+            "--format=%(refname)",
+            "refs/remotes/origin",
+        ],
+        Some(path),
+    )
+    .ok()?;
+    if !local.is_empty() {
+        return Some(true);
+    }
+    let out = process::command("git")
+        .args(["ls-remote", "--heads", "origin"])
+        .current_dir(path)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| !String::from_utf8_lossy(&out.stdout).trim().is_empty())
+}
+
+/// First push into an existing but empty GitHub repository (origin is set): stage +
+/// review + secret gate + confirm + commit, then push the current branch through the
+/// history gate. Never force-pushes (there is nothing to overwrite).
+pub fn publish_into_empty(ui: &dyn Ui, path: &Path, repository: &str, yes: bool) -> Result<Pushed> {
+    require_repo(path)?;
+    if remote_has_branches(path) != Some(false) {
+        bail!("{repository} is not empty (or could not be checked); use the pull request route.");
+    }
+    security::ensure_ignore(path)?;
+    stage_gate_commit(
+        ui,
+        path,
+        ConfirmKind::Publish,
+        &format!("Commit these staged files and push them as the first branch of {repository}?"),
+        "Initial commit with GitPilot",
+        yes,
+    )?;
+    ensure_workflow_scope_if_needed(path)?;
+    push_checked(ui, path, false)
+}
+
+/// Push a local branch that is not checked out (PR "From" another branch): history
+/// secret gate over the commits not on origin yet, no force. A branch already on GitHub
+/// is only pushed when GitHub's copy is an ancestor (fast-forward).
+pub fn push_named_branch(ui: &dyn Ui, path: &Path, branch: &str, base: &str) -> Result<Pushed> {
+    require_repo(path)?;
+    let local = format!("refs/heads/{branch}");
+    if !process::succeeded(
+        "git",
+        &["show-ref", "--verify", "--quiet", &local],
+        Some(path),
+    )? {
+        bail!("No local branch {branch}");
+    }
+    fetch(ui, path)?;
+    let remote = format!("refs/remotes/origin/{branch}");
+    let range = if process::succeeded(
+        "git",
+        &["show-ref", "--verify", "--quiet", &remote],
+        Some(path),
+    )? {
+        if !process::succeeded(
+            "git",
+            &["merge-base", "--is-ancestor", &remote, &local],
+            Some(path),
+        )? {
+            bail!(
+                "GitHub's {branch} has commits this PC does not have. Switch to {branch} and Sync first; GitPilot never force-pushes."
+            );
+        }
+        format!("{remote}..{local}")
+    } else {
+        let base_ref = format!("refs/remotes/origin/{base}");
+        if process::succeeded(
+            "git",
+            &["show-ref", "--verify", "--quiet", &base_ref],
+            Some(path),
+        )? {
+            format!("{base_ref}..{local}")
+        } else {
+            local.clone()
+        }
+    };
+    let history_scanned = scan::gate_history(ui, path, Some(&range))?;
+    let label = format!("git push -u origin {branch}");
+    ui.step_started(StepKind::Push, &label);
+    let refspec = format!("{local}:refs/heads/{branch}");
+    let result = git_visible(ui, &["push", "-u", "origin", &refspec], path);
     ui.step_finished(StepKind::Push, &label, result.is_ok());
     result?;
     Ok(Pushed {

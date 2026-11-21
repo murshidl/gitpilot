@@ -63,6 +63,23 @@
     "allow-develop-setup",
     "allow-prs-list",
     "allow-pr-open",
-    "allow-pr-merge-branch"
+    "allow-pr-merge-branch",
+    "allow-run-failure",
+    "allow-untrack-suggestions",
+    "allow-untrack-search",
+    "allow-untrack-plan",
+    "allow-untrack-apply",
+    "allow-update-info",
+    "allow-branch-update",
+    "allow-branch-continue",
+    "allow-branch-abort",
+    "allow-branch-force-push",
+    "allow-branch-delete-local",
+    "allow-local-plan",
+    "allow-local-up",
+    "allow-local-status",
+    "allow-local-logs",
+    "allow-local-down",
+    "allow-import-fix-line-endings"
   ]
 }

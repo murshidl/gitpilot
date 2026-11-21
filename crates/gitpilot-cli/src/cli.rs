@@ -135,6 +135,28 @@ pub enum Commands {
         #[command(subcommand)]
         action: EnvAction,
     },
+    /// Stop tracking files or folders (they stay on disk), add .gitignore rules, commit
+    #[command(
+        after_help = "Examples:\n  gitpilot untrack .env --dry-run\n  gitpilot untrack node_modules dist -m \"Stop tracking build output\"\n\nHistory is not rewritten: anything already pushed stays in GitHub's history (rotate secrets)."
+    )]
+    Untrack {
+        /// Repository-relative files or folders (no arguments: list suggestions)
+        items: Vec<String>,
+        #[arg(short, long, default_value = "Stop tracking files with GitPilot")]
+        message: String,
+        /// Only show what would change
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Run the project with Docker Desktop on this PC (Deploy to This PC)
+    Local {
+        #[command(subcommand)]
+        action: LocalAction,
+    },
     /// Show current account, project status and pipeline state
     Status {
         #[arg(long)]
@@ -323,6 +345,58 @@ pub enum PipelineAction {
         #[arg(long)]
         path: Option<PathBuf>,
     },
+    /// Why a run failed: failed job/step, last log lines, file:line references, hints
+    Failures {
+        /// Run id (default: the latest failed run)
+        #[arg(long)]
+        run: Option<u64>,
+        /// Open the first referenced file in VS Code / Cursor at its line
+        #[arg(long)]
+        open: bool,
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LocalAction {
+    /// What would run (Dockerfile source, port, database, files GitPilot would add)
+    Plan {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Build and start with Docker Compose, then health-check (asks first)
+    Up {
+        /// Local Postgres container (Prisma + PostgreSQL projects)
+        #[arg(long)]
+        postgres: bool,
+        /// Write the generated Dockerfile / .dockerignore into the project when missing
+        #[arg(long)]
+        write_files: bool,
+        #[arg(long)]
+        port: Option<u16>,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Containers and their health
+    Status {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Last log lines of the local containers
+    Logs {
+        #[arg(long, default_value_t = 200)]
+        tail: u32,
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Stop and remove the containers (the database volume is kept)
+    Down {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -429,6 +503,37 @@ pub enum BranchAction {
         #[arg(long)]
         path: Option<PathBuf>,
     },
+    /// Bring a base branch (default develop) into the current branch: merge, or --rebase
+    Update {
+        #[arg(long, default_value = "develop")]
+        from: String,
+        /// Rebase instead of merge (feature branches only; never main/develop)
+        #[arg(long)]
+        rebase: bool,
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Continue a merge/rebase after resolving its conflicts
+    Continue {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Abort a merge/rebase (the branch is restored)
+    Abort {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Push a rebased feature branch with --force-with-lease (asks; never main/develop)
+    ForcePush {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Delete the local copy of a branch that was merged / deleted on GitHub (asks)
+    DeleteLocal {
+        name: String,
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -438,11 +543,14 @@ pub enum PrAction {
         #[arg(long)]
         path: Option<PathBuf>,
     },
-    /// Open a PR from the current branch (pushes it first)
+    /// Open a PR from the current branch or --from (pushes it first)
     Open {
         /// Target branch (develop for features, main for a release)
         #[arg(long)]
         base: String,
+        /// Source branch (default: the current branch)
+        #[arg(long)]
+        from: Option<String>,
         #[arg(long)]
         title: Option<String>,
         #[arg(long)]

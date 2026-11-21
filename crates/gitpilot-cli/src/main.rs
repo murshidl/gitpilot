@@ -10,8 +10,8 @@ use gitpilot_core::types::{Visibility, selected_visibility};
 use gitpilot_core::{auth, config, github, pipeline, util};
 
 use crate::cli::{
-    AuthAction, BranchAction, Cli, Commands, ConfigAction, EnvAction, PipelineAction, PrAction,
-    ProjectAction, RepoAction, ServerAction, WorkspaceAction,
+    AuthAction, BranchAction, Cli, Commands, ConfigAction, EnvAction, LocalAction, PipelineAction,
+    PrAction, ProjectAction, RepoAction, ServerAction, WorkspaceAction,
 };
 use crate::commands::UI;
 
@@ -122,6 +122,9 @@ fn run() -> Result<()> {
             }
             PipelineAction::Status { path } => pipeline::status(UI, &util::project_path(path)?)?,
             PipelineAction::Watch { path } => pipeline::watch(UI, &util::project_path(path)?)?,
+            PipelineAction::Failures { run, open, path } => {
+                commands::pipeline_failures(&util::project_path(path)?, run, open)?
+            }
         },
         Some(Commands::Scan {
             path,
@@ -174,12 +177,33 @@ fn run() -> Result<()> {
             BranchAction::SetupDevelop { path } => {
                 commands::setup_develop(&util::project_path(path)?)?
             }
+            BranchAction::Update { from, rebase, path } => {
+                commands::branch_update(&util::project_path(path)?, &from, rebase)?
+            }
+            BranchAction::Continue { path } => {
+                commands::branch_continue(&util::project_path(path)?)?
+            }
+            BranchAction::Abort { path } => commands::branch_abort(&util::project_path(path)?)?,
+            BranchAction::ForcePush { path } => {
+                commands::branch_force_push(&util::project_path(path)?)?
+            }
+            BranchAction::DeleteLocal { name, path } => {
+                commands::branch_delete_local(&util::project_path(path)?, &name)?
+            }
         },
         Some(Commands::Pr { action }) => match action {
             PrAction::List { path } => commands::pr_list(&util::project_path(path)?)?,
-            PrAction::Open { base, title, path } => {
-                commands::pr_open(&util::project_path(path)?, &base, title.as_deref())?
-            }
+            PrAction::Open {
+                base,
+                from,
+                title,
+                path,
+            } => commands::pr_open(
+                &util::project_path(path)?,
+                &base,
+                title.as_deref(),
+                from.as_deref(),
+            )?,
             PrAction::Merge { number, path } => {
                 commands::pr_merge(&util::project_path(path)?, number)?
             }
@@ -220,6 +244,36 @@ fn run() -> Result<()> {
             EnvAction::Remove { name, path } => {
                 commands::env_remove(&util::project_path(path)?, &name)?
             }
+        },
+        Some(Commands::Untrack {
+            items,
+            message,
+            dry_run,
+            yes,
+            path,
+        }) => commands::untrack(&util::project_path(path)?, &items, &message, dry_run, yes)?,
+        Some(Commands::Local { action }) => match action {
+            LocalAction::Plan { path } => commands::local_plan(&util::project_path(path)?)?,
+            LocalAction::Up {
+                postgres,
+                write_files,
+                port,
+                yes,
+                path,
+            } => commands::local_up(
+                &util::project_path(path)?,
+                gitpilot_core::local_deploy::UpRequest {
+                    postgres,
+                    write_files,
+                    port,
+                    yes,
+                },
+            )?,
+            LocalAction::Status { path } => commands::local_status(&util::project_path(path)?)?,
+            LocalAction::Logs { tail, path } => {
+                commands::local_logs(&util::project_path(path)?, tail)?
+            }
+            LocalAction::Down { path } => commands::local_down(&util::project_path(path)?)?,
         },
         Some(Commands::Status { path }) => commands::status(path)?,
     }

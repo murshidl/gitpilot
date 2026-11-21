@@ -113,3 +113,20 @@ Docs: https://docs.github.com/en/actions/reference/security/secure-use
   deletion). On free private repositories GitHub refuses; GitPilot reports it and keeps working PR-only.
 - Deploys are manual by default: `deploy <env>` asks for confirmation (red for production-like names) and
   production can additionally require approval in the GitHub environment.
+
+## Polish (v0.5.1)
+
+- Stop tracking commits only its own change (refuses with other staged changes), through the staged
+  secret gate and a confirmation; on "no" the index and `.gitignore` are restored. It warns when the
+  files are already in GitHub's history and links GitHub's guide; history is never rewritten.
+- Update from a base branch never force-pushes `main`/`develop`/the default branch. Rebase is offered
+  for unpushed feature branches, or pushed ones whose commits (beyond the base) are all yours; their
+  push is a separate red confirmation using `--force-with-lease` with the last fetched commit.
+- Continue refuses while conflict markers remain and runs the staged secret gate before committing.
+- Delete local copy only deletes a branch whose tip is on GitHub (contained in a remote branch or the
+  head of a merged pull request), never `main`/`develop`/the current branch, always after a confirm.
+- Deploy to This PC: always confirmed (it runs the project's build scripts in Docker); ports bound to
+  127.0.0.1; the compose file, a random local Postgres password and a random `AUTH_SECRET` (OS
+  randomness) are stored in GitPilot's data folder, never in the repository; the generated
+  `.dockerignore` keeps `.env*` and keys out of image builds; generated files are never overwritten.
+- The app opens only https links on github.com, docs.github.com and semgrep.dev.

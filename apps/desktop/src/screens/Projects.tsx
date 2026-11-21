@@ -124,21 +124,21 @@ export default function Projects({
                     </td>
                     <td className="mono muted">{p.path}</td>
                     <td onClick={(e) => e.stopPropagation()}>
-                      {p.group === "registered" &&
-                        (askRemove === p.path ? (
-                          <span className="actions tight">
-                            <button className="small danger" onClick={() => remove(p)}>
-                              Remove
-                            </button>
-                            <button className="small" onClick={() => setAskRemove(null)}>
-                              Keep
-                            </button>
-                          </span>
-                        ) : (
-                          <button className="small" title="Remove from GitPilot (the folder is not touched)" onClick={() => setAskRemove(p.path)}>
-                            ✕
+                      {askRemove === p.path ? (
+                        <span className="actions tight">
+                          <button className="small danger" onClick={() => remove(p)} data-testid={`remove-${p.name}`}>
+                            Remove from GitPilot
                           </button>
-                        ))}
+                          <button className="small" onClick={() => setAskRemove(null)}>
+                            Keep
+                          </button>
+                          <span className="muted small-text">The folder and its files stay on disk.</span>
+                        </span>
+                      ) : (
+                        <button className="small" title="Remove from GitPilot (the folder is not touched)" onClick={() => setAskRemove(p.path)}>
+                          ✕
+                        </button>
+                      )}
                     </td>
                   </tr>
                 );

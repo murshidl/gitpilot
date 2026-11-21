@@ -129,19 +129,76 @@ pub fn new_local(name: &str, visibility: Visibility) -> Result<PathBuf> {
     Ok(folder)
 }
 
-/// Register an existing folder. Returns `(name, canonical path)`.
+fn canonical(path: &Path) -> PathBuf {
+    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Workspace label (`private/name`, `public/name`) when `path` is a project folder
+/// directly inside the workspace's `Private/` or `Public/`.
+fn workspace_label(config: &config::AppConfig, path: &Path) -> Option<String> {
+    let path = canonical(path);
+    for visibility in [Visibility::Private, Visibility::Public] {
+        let dir = canonical(&directory_for(&config.project_root, visibility));
+        if path.parent() == Some(dir.as_path()) {
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            return Some(format!("{visibility}/{name}"));
+        }
+    }
+    None
+}
+
+/// Register an existing folder. Returns `(name, canonical path)`. A folder that is
+/// already listed (inside the workspace's Private/ or Public/, or registered under any
+/// name) is not added twice; a folder removed from GitPilot earlier is listed again.
 pub fn register(path: &Path) -> Result<(String, PathBuf)> {
     let path = util::project_path(Some(path.to_path_buf()))?;
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
-        .context("Invalid directory name")?;
-    util::valid_name(name)?;
+        .context("Invalid directory name")?
+        .to_owned();
+    util::valid_name(&name)?;
     let mut app = config::load()?;
-    app.registered_projects
-        .insert(name.to_owned(), path.clone());
+    let target = canonical(&path);
+    let hidden_before = app.hidden_projects.len();
+    app.hidden_projects.retain(|h| canonical(h) != target);
+    let unhidden = app.hidden_projects.len() != hidden_before;
+    if workspace_label(&app, &path).is_some() {
+        if unhidden {
+            config::save(&app)?;
+        }
+        return Ok((name, path));
+    }
+    if let Some(existing) = app
+        .registered_projects
+        .iter()
+        .find(|(_, p)| canonical(p) == target)
+        .map(|(n, _)| n.clone())
+    {
+        if unhidden {
+            config::save(&app)?;
+        }
+        return Ok((existing, path));
+    }
+    // Another folder with the same name is registered: keep both.
+    let mut key = name.clone();
+    let mut n = 2;
+    while app.registered_projects.contains_key(&key) {
+        key = format!("{name}-{n}");
+        n += 1;
+    }
+    app.registered_projects.insert(key.clone(), path.clone());
     config::save(&app)?;
-    Ok((name.to_owned(), path))
+    Ok((key, path))
+}
+
+/// The list label of a known project path (`private/x`, `public/x`, `registered/x`).
+pub fn label_for(path: &Path) -> Result<Option<String>> {
+    let target = canonical(path);
+    Ok(all()?
+        .into_iter()
+        .find(|(_, p)| canonical(p) == target)
+        .map(|(label, _)| label))
 }
 
 /// Forget a registered project (the folder itself is not touched). Accepts the
@@ -166,22 +223,62 @@ pub fn unregister(name_or_path: &str) -> Result<String> {
     Ok(key)
 }
 
+/// "Remove from GitPilot": registered projects are unregistered, workspace folders are
+/// hidden from the list. Never deletes or changes any file of the project.
+pub fn remove_from_list(path: &Path) -> Result<String> {
+    let target = canonical(path);
+    let mut app = config::load()?;
+    let before = app.registered_projects.len();
+    app.registered_projects
+        .retain(|_, p| canonical(p) != target);
+    let unregistered = before != app.registered_projects.len();
+    if let Some(label) = workspace_label(&app, &target) {
+        if !app.hidden_projects.iter().any(|h| canonical(h) == target) {
+            app.hidden_projects.push(target.clone());
+        }
+        config::save(&app)?;
+        return Ok(label);
+    }
+    if !unregistered {
+        bail!("{} is not in GitPilot's list", target.display());
+    }
+    config::save(&app)?;
+    Ok(target.display().to_string())
+}
+
 pub fn all() -> Result<BTreeMap<String, PathBuf>> {
     let config = config::load()?;
+    let hidden: Vec<PathBuf> = config
+        .hidden_projects
+        .iter()
+        .map(|h| canonical(h))
+        .collect();
     let mut output = BTreeMap::new();
+    let mut seen: Vec<PathBuf> = Vec::new();
     for visibility in [Visibility::Private, Visibility::Public] {
         let dir = directory_for(&config.project_root, visibility);
         if dir.is_dir() {
             for entry in fs::read_dir(&dir)? {
                 let entry = entry?;
                 if entry.path().is_dir() {
+                    let c = canonical(&entry.path());
+                    if hidden.contains(&c) {
+                        continue;
+                    }
                     let label = format!("{}/{}", visibility, entry.file_name().to_string_lossy());
                     output.insert(label, entry.path());
+                    seen.push(c);
                 }
             }
         }
     }
     for (name, path) in config.registered_projects {
+        let c = canonical(&path);
+        // Older versions registered workspace folders a second time.
+        if seen.contains(&c) || hidden.contains(&c) {
+            continue;
+        }
+        seen.push(c);
         output.insert(format!("registered/{name}"), path);
     }
     Ok(output)

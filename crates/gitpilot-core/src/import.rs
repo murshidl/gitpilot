@@ -107,6 +107,10 @@ pub struct GitState {
     pub dirty: Vec<String>,
     pub ahead: Option<u32>,
     pub behind: Option<u32>,
+    /// origin is a GitHub repository without any branch (`None` = unknown / offline).
+    pub remote_empty: Option<bool>,
+    /// Working-tree changes that are only CRLF/LF line endings.
+    pub line_ending_files: Vec<String>,
 }
 
 /// How an import is applied.
@@ -117,6 +121,9 @@ pub enum ApplyRoute {
     PullRequest,
     /// No git / no origin: `git init` (if needed) + publish (private by default).
     Publish,
+    /// origin is an existing but empty GitHub repository: commit and push the first
+    /// branch into it ("Publish into it").
+    PublishInto,
 }
 
 /// Read-only analysis of a project folder.
@@ -141,7 +148,9 @@ pub struct HealthReport {
     pub checks: Vec<Check>,
     /// `.gitignore` lines GitPilot would add (shown only; never written by import).
     pub gitignore_suggestions: Vec<String>,
-    /// Any ✗ check.
+    /// Committed build output (node_modules, dist, .next, target): Stop tracking.
+    pub tracked_build_output: Vec<crate::untrack::Suggestion>,
+    /// Any ✗ check (except `empty_repo`, which the publish-into route resolves).
     pub blocking: bool,
     pub route: ApplyRoute,
 }
@@ -357,6 +366,12 @@ fn git_state(path: &Path) -> GitState {
         .or_else(|| state.origin.as_deref().and_then(github_repo));
     state.default_branch = git::origin_default_branch(path);
     state.dirty = git::dirty_files(path).unwrap_or_default();
+    if !state.dirty.is_empty() {
+        state.line_ending_files = git::eol_only_changes(path).unwrap_or_default();
+    }
+    if state.github_repo.is_some() {
+        state.remote_empty = git::remote_has_branches(path).map(|has| !has);
+    }
     if let Some(branch) = &state.branch
         && let Some((ahead, behind)) = git::ahead_behind(path, branch)
     {
@@ -637,7 +652,9 @@ pub fn analyze(path: &Path) -> Result<HealthReport> {
 
     // Git state.
     let git = git_state(&path);
-    let route = if git.is_repo && git.origin.is_some() {
+    let route = if git.is_repo && git.origin.is_some() && git.remote_empty == Some(true) {
+        ApplyRoute::PublishInto
+    } else if git.is_repo && git.origin.is_some() {
         ApplyRoute::PullRequest
     } else {
         ApplyRoute::Publish
@@ -669,20 +686,61 @@ pub fn analyze(path: &Path) -> Result<HealthReport> {
                 "origin is not a github.com repository",
                 Some(origin.clone()),
             )),
-            (Some(_), Some(repo)) => checks.push(ok("origin", format!("origin: {repo}"))),
+            (Some(_), Some(repo)) => {
+                checks.push(ok("origin", format!("origin: {repo}")));
+                if git.remote_empty == Some(true) {
+                    checks.push(fail(
+                        "empty_repo",
+                        format!("GitHub repository {repo} is empty (no branches)"),
+                        Some(format!("A pull request needs a branch on GitHub. Use “Publish into it”: GitPilot commits this folder (you review the staged files, secret gate) and pushes it as the first branch of {repo}.")),
+                    ));
+                }
+            }
         }
-        if git.dirty.is_empty() {
+        let real_dirty: Vec<&String> = git
+            .dirty
+            .iter()
+            .filter(|l| {
+                let file = l.get(3..).unwrap_or("").trim_matches('"');
+                !git.line_ending_files.iter().any(|f| f == file)
+            })
+            .collect();
+        if !git.line_ending_files.is_empty() {
+            checks.push(warn(
+                "line_endings",
+                format!(
+                    "{} file(s) differ only in line endings (CRLF/LF): {}",
+                    git.line_ending_files.len(),
+                    join_some(&git.line_ending_files.iter().collect::<Vec<_>>())
+                ),
+                Some("Not real edits: Git converts line endings on this PC (core.autocrlf) and the repository has the other style. Fix once: add a .gitattributes with '* text=auto eol=lf' (button below), then Push to commit the normalised files.".to_owned()),
+            ));
+        }
+        if route == ApplyRoute::PublishInto && !real_dirty.is_empty() {
+            checks.push(ok(
+                "dirty",
+                format!(
+                    "{} file(s) not committed yet: committed after you review them (Publish into it)",
+                    real_dirty.len()
+                ),
+            ));
+        } else if real_dirty.is_empty() {
             checks.push(ok(
                 "clean",
                 format!(
-                    "Working tree clean on {}",
+                    "{} on {}",
+                    if git.line_ending_files.is_empty() {
+                        "Working tree clean"
+                    } else {
+                        "No real uncommitted changes (only line endings)"
+                    },
                     git.branch.as_deref().unwrap_or("(detached HEAD)")
                 ),
             ));
         } else {
             checks.push(fail(
                 "dirty",
-                format!("Working tree has {} uncommitted change(s)", git.dirty.len()),
+                format!("Working tree has {} uncommitted change(s)", real_dirty.len()),
                 Some("Commit or stash them first. GitPilot applies its setup on a separate branch and never touches your work.".to_owned()),
             ));
         }
@@ -768,6 +826,28 @@ pub fn analyze(path: &Path) -> Result<HealthReport> {
             Some(
                 "Keys, certificates and credential files must not be in the repository.".to_owned(),
             ),
+        ));
+    }
+    let tracked_build_output: Vec<crate::untrack::Suggestion> = if git.is_repo {
+        crate::untrack::suggest_from(&files)
+            .into_iter()
+            .filter(|s| s.kind == "build_output")
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if !tracked_build_output.is_empty() {
+        checks.push(warn(
+            "build_output_tracked",
+            format!(
+                "Build output committed: {}",
+                tracked_build_output
+                    .iter()
+                    .map(|s| format!("{} ({} files)", s.path, s.files))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Some("It bloats the repository and CI. Stop tracking removes it from Git (it stays on disk) and adds .gitignore rules; commit + push afterwards.".to_owned()),
         ));
     }
     // Typos of .env (".en", ".evn", "env") slip past .gitignore and the name screen.
@@ -867,7 +947,9 @@ pub fn analyze(path: &Path) -> Result<HealthReport> {
         ));
     }
 
-    let blocking = checks.iter().any(|c| c.level == Level::Fail);
+    let blocking = checks.iter().any(|c| {
+        c.level == Level::Fail && !(c.id == "empty_repo" && route == ApplyRoute::PublishInto)
+    });
     Ok(HealthReport {
         path,
         name,
@@ -886,6 +968,7 @@ pub fn analyze(path: &Path) -> Result<HealthReport> {
         secret_findings,
         checks,
         gitignore_suggestions,
+        tracked_build_output,
         blocking,
         route,
     })
@@ -1344,6 +1427,13 @@ pub enum ImportOutcome {
         result: PublishResult,
         files: Vec<String>,
     },
+    /// First branch pushed into an existing empty GitHub repository.
+    PublishInto {
+        repository: String,
+        branch: String,
+        history_scanned: bool,
+        files: Vec<String>,
+    },
 }
 
 /// What to apply.
@@ -1363,7 +1453,12 @@ pub fn apply(ui: &dyn Ui, request: &ImportRequest) -> Result<ImportOutcome> {
 
 fn ensure_blocking_free(report: &HealthReport) -> Result<()> {
     if report.blocking {
-        let failed: Vec<Check> = report.failed().into_iter().cloned().collect();
+        let failed: Vec<Check> = report
+            .failed()
+            .into_iter()
+            .filter(|c| !(c.id == "empty_repo" && report.route == ApplyRoute::PublishInto))
+            .cloned()
+            .collect();
         if let Some(dirty) = failed.iter().find(|c| c.id == "dirty") {
             bail!(
                 "{}. Commit or stash them first: GitPilot applies its setup on a separate branch ({SETUP_BRANCH}) and never touches your work.",
@@ -1386,6 +1481,7 @@ pub fn apply_with(
     match report.route {
         ApplyRoute::PullRequest => apply_pull_request(ui, &path, &report, request, resolve),
         ApplyRoute::Publish => apply_publish(ui, &path, &report, request, resolve),
+        ApplyRoute::PublishInto => apply_publish_into(ui, &path, &report, request, resolve),
     }
 }
 
@@ -1680,6 +1776,60 @@ fn apply_publish(
     }
 }
 
+fn apply_publish_into(
+    ui: &dyn Ui,
+    path: &Path,
+    report: &HealthReport,
+    request: &ImportRequest,
+    resolve: pipeline::Resolver,
+) -> Result<ImportOutcome> {
+    let repository = report
+        .git
+        .github_repo
+        .clone()
+        .context("origin is not a github.com repository")?;
+    auth::require()?;
+    if request.mode != CiMode::Keep {
+        auth::ensure_scope(auth::WORKFLOW_SCOPE)?;
+    }
+    let base = report
+        .git
+        .branch
+        .clone()
+        .unwrap_or_else(|| "main".to_owned());
+    let proposal = build_proposal(
+        ui,
+        path,
+        request.mode,
+        ApplyRoute::PublishInto,
+        &base,
+        &report.workflows,
+        resolve,
+    )?;
+    let created = write_gitpilot_files(path, &proposal)?;
+    match git::publish_into_empty(ui, path, &repository, request.yes) {
+        Ok(pushed) => Ok(ImportOutcome::PublishInto {
+            repository,
+            branch: pushed.branch,
+            history_scanned: pushed.history_scanned,
+            files: proposal.writes,
+        }),
+        Err(error) => {
+            for file in created {
+                let rel = file
+                    .strip_prefix(path)
+                    .unwrap_or(&file)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if !git_ok(path, &["ls-files", "--error-unmatch", "--", &rel]) {
+                    let _ = fs::remove_file(&file);
+                }
+            }
+            Err(error)
+        }
+    }
+}
+
 // ------------------------------------------------------------------ merge
 
 /// Squash-merge GitPilot's setup PR (only when its checks are green, after a
@@ -1760,6 +1910,30 @@ pub fn merge(ui: &dyn Ui, path: &Path, number: u64) -> Result<PrInfo> {
         pr.base
     ));
     pr_status(&path, number)
+}
+
+/// Line-ending fix for "line endings only" changes: make sure `.gitattributes` has a
+/// `* text=auto eol=lf` rule (appended; existing lines kept). Returns the line added,
+/// or `None` when a `* text` rule exists already. Commit it with Push afterwards.
+pub fn add_gitattributes(path: &Path) -> Result<Option<String>> {
+    let path = util::project_path(Some(path.to_path_buf()))?;
+    let file = path.join(".gitattributes");
+    let mut text = fs::read_to_string(&file).unwrap_or_default();
+    if text
+        .lines()
+        .any(|l| l.trim_start().starts_with("* text") || l.trim_start().starts_with("*\ttext"))
+    {
+        return Ok(None);
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    let line = "* text=auto eol=lf";
+    text.push_str("# Added by GitPilot: one line-ending style in the repository\n");
+    text.push_str(line);
+    text.push('\n');
+    fs::write(&file, text)?;
+    Ok(Some(line.to_owned()))
 }
 
 #[cfg(test)]

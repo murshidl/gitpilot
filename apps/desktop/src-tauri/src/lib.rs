@@ -68,6 +68,23 @@ pub fn run() {
             commands::prs_list,
             commands::pr_open,
             commands::pr_merge_branch,
+            commands::run_failure,
+            commands::untrack_suggestions,
+            commands::untrack_search,
+            commands::untrack_plan,
+            commands::untrack_apply,
+            commands::update_info,
+            commands::branch_update,
+            commands::branch_continue,
+            commands::branch_abort,
+            commands::branch_force_push,
+            commands::branch_delete_local,
+            commands::local_plan,
+            commands::local_up,
+            commands::local_status,
+            commands::local_logs,
+            commands::local_down,
+            commands::import_fix_line_endings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running GitPilot");

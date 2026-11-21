@@ -60,6 +60,23 @@ and never delete develop. A new branch's first push scans only the commits that 
 default branch yet. Branch protection on private repositories needs GitHub Pro/Team; without it GitPilot
 still only ever merges through pull requests.
 
+## Polish (v0.5.1)
+
+| Task | App | CLI |
+|---|---|---|
+| Why did CI fail? (job/step, last log lines, file:line, hints) | Actions → Why it failed → Open in VS Code | `gitpilot pipeline failures [--run ID] [--open]` |
+| Stop tracking `.env`, `node_modules/`… (stays on disk, `.gitignore` rule, gated commit) | Push & Sync → Stop tracking | `gitpilot untrack PATH... [--dry-run]` |
+| Update a feature branch from develop (merge; rebase opt-in) with conflict Continue/Abort | Branches & PRs → Update from… | `gitpilot branch update --from develop [--rebase]`, `branch continue`, `branch abort`, `branch force-push` |
+| PR from a branch that is not checked out | Branches & PRs → Pull request → From | `gitpilot pr open --from feature/x --base develop` |
+| Delete the local copy of a branch merged/deleted on GitHub | Branches & PRs → Delete local copy | `gitpilot branch delete-local NAME` |
+| Run the project in Docker Desktop on this PC (health check, Logs, Stop) | Deploy → This PC | `gitpilot local plan/up/status/logs/down` |
+
+History is never rewritten automatically: Stop tracking warns when files are already in GitHub's
+history (rotate secrets; GitHub's guide for cleaning history). Rebase is offered only for feature
+branches; a pushed one needs your own commits only and a confirmed `--force-with-lease` push;
+`main`/`develop` are never force-pushed. Deploy to This PC keeps its compose file, a generated
+local-only Postgres password and `AUTH_SECRET` outside the repository (GitPilot's data folder).
+
 ## Common commands
 
 | Task | Command |
@@ -106,7 +123,7 @@ gitpilot deploy prod                           # red confirmation, then GitHub A
   rolls back to the previous image (`<deploy_dir>/<project>/<env>/history.log`). Secrets stay in the
   server's `.env`, never in git. No hosts or secrets are written to the repository.
 
-## Layout (v0.5.0)
+## Layout (v0.5.1)
 
 GitPilot is a Cargo workspace:
 

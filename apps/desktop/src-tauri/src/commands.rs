@@ -403,7 +403,9 @@ pub async fn project_add(path: String) -> CmdResult<ProjectRow> {
         let folder = paths::validate_new_folder(&path).map_err(invalid)?;
         let (name, path) = project::register(&folder)?;
         let kind = project::detect(&path).ok();
-        Ok(row(format!("registered/{name}"), path, kind))
+        // A workspace folder (or one registered before) keeps its existing entry.
+        let label = project::label_for(&path)?.unwrap_or_else(|| format!("registered/{name}"));
+        Ok(row(label, path, kind))
     })
     .await
 }
@@ -426,6 +428,10 @@ pub struct ProjectDetail {
     pub has_pipeline_config: bool,
     /// Why `git` is missing (e.g. not a repository).
     pub note: Option<String>,
+    /// Changed files that differ only in CRLF/LF line endings.
+    pub eol_only: Vec<String>,
+    /// A merge/rebase waiting for Continue / Abort.
+    pub in_progress: Option<branches::InProgress>,
 }
 
 pub fn parse_short_status(text: &str) -> Vec<ChangedFile> {
@@ -453,6 +459,12 @@ pub async fn project_detail(path: String) -> CmdResult<ProjectDetail> {
                 is_repo: true,
                 changes: parse_short_status(&status.changes),
                 github_url: paths::github_web_url(&status.origin),
+                eol_only: if status.changes.is_empty() {
+                    vec![]
+                } else {
+                    git::eol_only_changes(&path).unwrap_or_default()
+                },
+                in_progress: branches::in_progress(&path),
                 git: Some(status),
                 has_pipeline_config,
                 note: None,
@@ -466,6 +478,8 @@ pub async fn project_detail(path: String) -> CmdResult<ProjectDetail> {
                 github_url: None,
                 has_pipeline_config,
                 note: Some(format!("{error:#}")),
+                eol_only: vec![],
+                in_progress: None,
             }),
         }
     })
@@ -990,13 +1004,15 @@ pub async fn deploy_env(
 // ------------------------------------------------------------------ branches + PRs
 
 use gitpilot_core::branches;
+use gitpilot_core::{ci_failures, local_deploy, untrack};
 
-/// Forget a registered project (the folder is untouched).
+/// "Remove from GitPilot": registered projects are forgotten, workspace folders hidden.
+/// The folder and its files are never touched.
 #[tauri::command]
 pub async fn project_remove(path: String) -> CmdResult<String> {
     blocking(move || {
         let path = project(&path)?;
-        project::unregister(&path.display().to_string()).map_err(invalid)
+        project::remove_from_list(&path).map_err(invalid)
     })
     .await
 }
@@ -1126,14 +1142,22 @@ pub async fn pr_open(
     path: String,
     base: String,
     title: Option<String>,
+    head: Option<String>,
 ) -> CmdResult<PrInfo> {
     let state = state.inner().clone();
     let ui = state.ui(&app, &op_id)?;
     branches::valid_branch_name(&base).map_err(invalid)?;
+    let head = head.filter(|h| !h.trim().is_empty());
+    if let Some(h) = &head {
+        branches::valid_branch_name(h).map_err(invalid)?;
+    }
     blocking(move || {
         let path = project(&path)?;
         let _guard = state.begin(&path_key(&path))?;
-        finish(&ui, branches::open_pr(&ui, &path, &base, title.as_deref()))
+        finish(
+            &ui,
+            branches::open_pr(&ui, &path, &base, title.as_deref(), head.as_deref()),
+        )
     })
     .await
 }
@@ -1184,13 +1208,18 @@ pub async fn open_folder(path: String) -> CmdResult<()> {
     .await
 }
 
-/// Only `https://github.com/...` (repository pages and Actions runs).
+/// Hosts the app may open in the browser: GitHub (repositories, Actions runs,
+/// advisories), GitHub's docs (history clean-up guide) and Semgrep's rule pages.
+pub const OPENABLE_HOSTS: [&str; 3] = ["github.com", "docs.github.com", "semgrep.dev"];
+
+/// Only `https://` URLs on [`OPENABLE_HOSTS`].
 pub fn valid_github_url(url: &str) -> CmdResult<&str> {
     editor::validate_url(url).map_err(invalid)?;
-    if editor::url_host(url).as_deref() != Some("github.com") {
+    let host = editor::url_host(url);
+    if !host.as_deref().is_some_and(|h| OPENABLE_HOSTS.contains(&h)) {
         return Err(CommandError::new(
             "invalid",
-            "Only github.com links can be opened.",
+            "Only github.com, docs.github.com and semgrep.dev links can be opened.",
         ));
     }
     Ok(url)
@@ -1293,6 +1322,56 @@ mod tests {
     }
 
     #[test]
+    fn v051_inputs_hosts_and_capabilities() {
+        // Hint links: GitHub, its docs and Semgrep rule pages only.
+        assert!(valid_github_url("https://docs.github.com/en/authentication").is_ok());
+        assert!(valid_github_url("https://semgrep.dev/r/javascript.x").is_ok());
+        assert!(valid_github_url("https://github.com/advisories?query=CVE-2026-1").is_ok());
+        assert!(valid_github_url("https://semgrep.dev.evil.example/").is_err());
+        assert!(valid_github_url("http://semgrep.dev/r/x").is_err());
+        assert!(valid_github_url("https://user@semgrep.dev/").is_err());
+        // Stop tracking: repository-relative paths only, 1..=50.
+        assert_eq!(
+            valid_items(&["node_modules/".into()]).unwrap(),
+            vec!["node_modules"]
+        );
+        assert!(valid_items(&[]).is_err());
+        assert!(valid_items(&["../etc".into()]).is_err());
+        assert!(valid_items(&["--force".into()]).is_err());
+        assert!(valid_items(&vec!["a".to_owned(); 51]).is_err());
+        // Every new command is granted and nothing else (no shell/fs/http/opener).
+        let caps: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/main.json")).unwrap();
+        let perms: Vec<&str> = caps["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p.as_str().unwrap())
+            .collect();
+        for cmd in [
+            "run-failure",
+            "untrack-apply",
+            "branch-update",
+            "branch-continue",
+            "branch-abort",
+            "branch-force-push",
+            "branch-delete-local",
+            "local-up",
+            "local-down",
+            "import-fix-line-endings",
+        ] {
+            assert!(perms.contains(&format!("allow-{cmd}").as_str()), "{cmd}");
+        }
+        assert!(
+            perms.iter().all(|p| p.starts_with("allow-")
+                || p.starts_with("core:event:")
+                || *p == "dialog:allow-open"),
+            "{perms:?}"
+        );
+        assert_eq!(perms.len(), 50 + 17 + 3);
+    }
+
+    #[test]
     fn parses_accounts_and_short_status() {
         let text = "github.com\n  ✓ Logged in to github.com account murshidl (keyring)\n  - Active account: true\n\n  ✓ Logged in to github.com account comstar-bot (keyring)\n  - Active account: false\n";
         assert_eq!(parse_accounts(text), vec!["murshidl", "comstar-bot"]);
@@ -1302,4 +1381,295 @@ mod tests {
         assert_eq!(changes[0].file, "README.md");
         assert_eq!(changes[1].status, "??");
     }
+}
+
+// ------------------------------------------------------------------ v0.5.1: CI failures
+
+/// Failed job/step, last log lines, file:line references and hints of a run (latest
+/// failed run when `run_id` is missing). Read-only.
+#[tauri::command]
+pub async fn run_failure(path: String, run_id: Option<u64>) -> CmdResult<ci_failures::RunFailure> {
+    blocking(move || {
+        let path = project(&path)?;
+        Ok(ci_failures::failure_details(&path, run_id)?)
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ v0.5.1: stop tracking
+
+fn valid_items(items: &[String]) -> CmdResult<Vec<String>> {
+    if items.is_empty() || items.len() > 50 {
+        return Err(CommandError::new("invalid", "Choose 1 to 50 paths."));
+    }
+    items
+        .iter()
+        .map(|i| untrack::valid_item(i).map_err(invalid))
+        .collect()
+}
+
+#[tauri::command]
+pub async fn untrack_suggestions(path: String) -> CmdResult<Vec<untrack::Suggestion>> {
+    blocking(move || {
+        let path = project(&path)?;
+        Ok(untrack::suggestions(&path)?)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn untrack_search(path: String, query: String) -> CmdResult<Vec<String>> {
+    if query.len() > 200 || query.contains('\0') {
+        return Err(CommandError::new("invalid", "Invalid search"));
+    }
+    blocking(move || {
+        let path = project(&path)?;
+        Ok(untrack::search(&path, &query, 50)?)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn untrack_plan(path: String, items: Vec<String>) -> CmdResult<untrack::Plan> {
+    let items = valid_items(&items)?;
+    blocking(move || {
+        let path = project(&path)?;
+        untrack::plan(&path, &items).map_err(invalid)
+    })
+    .await
+}
+
+/// Untrack + .gitignore + commit through the staged gate (always confirmed in the modal).
+#[tauri::command]
+pub async fn untrack_apply(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+    items: Vec<String>,
+    message: String,
+) -> CmdResult<untrack::Outcome> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    let items = valid_items(&items)?;
+    let message = valid_message(&message)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(
+            &ui,
+            untrack::stop_tracking(&ui, &path, &items, &message, false),
+        )
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ v0.5.1: update from base
+
+#[derive(Debug, Serialize)]
+pub struct UpdateInfo {
+    pub in_progress: Option<branches::InProgress>,
+    pub rebase: Option<branches::RebaseCheck>,
+}
+
+/// Merge/rebase state + whether the current branch may be rebased onto `base`.
+#[tauri::command]
+pub async fn update_info(path: String, base: Option<String>) -> CmdResult<UpdateInfo> {
+    blocking(move || {
+        let path = project(&path)?;
+        let rebase = match (
+            git::current_branch(&path).ok(),
+            base.filter(|b| !b.is_empty()),
+        ) {
+            (Some(current), Some(base)) => {
+                branches::valid_branch_name(&base).map_err(invalid)?;
+                Some(branches::rebase_check(&path, &current, &base))
+            }
+            _ => None,
+        };
+        Ok(UpdateInfo {
+            in_progress: branches::in_progress(&path),
+            rebase,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn branch_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+    base: String,
+    mode: branches::UpdateMode,
+) -> CmdResult<branches::UpdateOutcome> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    branches::valid_branch_name(&base).map_err(invalid)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(&ui, branches::update_from(&ui, &path, &base, mode))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn branch_continue(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+) -> CmdResult<branches::UpdateOutcome> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(&ui, branches::continue_update(&ui, &path))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn branch_abort(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+) -> CmdResult<branches::UpdateMode> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(&ui, branches::abort_update(&ui, &path))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn branch_force_push(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+) -> CmdResult<String> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(&ui, branches::force_push_rebased(&ui, &path)).map(|p| p.branch)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn branch_delete_local(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+    name: String,
+) -> CmdResult<()> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    branches::valid_branch_name(&name).map_err(invalid)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(&ui, branches::delete_local(&ui, &path, &name))
+    })
+    .await
+}
+
+// ------------------------------------------------------------------ v0.5.1: Deploy to This PC
+
+#[tauri::command]
+pub async fn local_plan(path: String) -> CmdResult<local_deploy::LocalPlan> {
+    blocking(move || {
+        let path = project(&path)?;
+        Ok(local_deploy::plan(&path)?)
+    })
+    .await
+}
+
+/// Build + run with Docker Compose (always confirmed in the modal).
+#[tauri::command]
+pub async fn local_up(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+    postgres: bool,
+    write_files: bool,
+    port: Option<u16>,
+) -> CmdResult<local_deploy::LocalResult> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(
+            &ui,
+            local_deploy::up(
+                &ui,
+                &path,
+                &local_deploy::UpRequest {
+                    postgres,
+                    write_files,
+                    port,
+                    yes: false,
+                },
+            ),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn local_status(path: String) -> CmdResult<local_deploy::LocalStatus> {
+    blocking(move || {
+        let path = project(&path)?;
+        Ok(local_deploy::status(&path)?)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn local_logs(path: String, tail: Option<u32>) -> CmdResult<Vec<String>> {
+    blocking(move || {
+        let path = project(&path)?;
+        Ok(local_deploy::logs(&path, tail.unwrap_or(200))?)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn local_down(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    op_id: String,
+    path: String,
+) -> CmdResult<()> {
+    let state = state.inner().clone();
+    let ui = state.ui(&app, &op_id)?;
+    blocking(move || {
+        let path = project(&path)?;
+        let _guard = state.begin(&path_key(&path))?;
+        finish(&ui, local_deploy::down(&ui, &path))
+    })
+    .await
+}
+
+/// Append `* text=auto eol=lf` to .gitattributes (line-ending-only changes).
+#[tauri::command]
+pub async fn import_fix_line_endings(path: String) -> CmdResult<Option<String>> {
+    blocking(move || {
+        let path = project(&path)?;
+        Ok(import::add_gitattributes(&path)?)
+    })
+    .await
 }

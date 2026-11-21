@@ -124,3 +124,16 @@ tr.current-row td { background: var(--panel-2); }
   margin: 12px 0;
   background: transparent;
 }
+
+/* v0.5.1 */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 12px; font-size: 12px; }
+button.link { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; }
+button.link:hover { text-decoration: underline; }
+.picker { max-height: 180px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; }
+pre.diff { font-size: 12px; padding: 8px; border-radius: 6px; background: var(--panel); white-space: pre-wrap; }
+pre.log-lines { font-size: 12px; max-height: 360px; overflow: auto; white-space: pre-wrap; }
+pre.log-lines .line.err, .log .line.err { color: var(--fail); }
+.failure .banner { margin: 6px 0; }
+li .badge { margin-left: 6px; }
+.field.inline { display: inline-flex; align-items: center; gap: 8px; }

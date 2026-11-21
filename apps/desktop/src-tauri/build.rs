@@ -53,6 +53,23 @@ const COMMANDS: &[&str] = &[
     "prs_list",
     "pr_open",
     "pr_merge_branch",
+    "run_failure",
+    "untrack_suggestions",
+    "untrack_search",
+    "untrack_plan",
+    "untrack_apply",
+    "update_info",
+    "branch_update",
+    "branch_continue",
+    "branch_abort",
+    "branch_force_push",
+    "branch_delete_local",
+    "local_plan",
+    "local_up",
+    "local_status",
+    "local_logs",
+    "local_down",
+    "import_fix_line_endings",
 ];
 
 fn main() {

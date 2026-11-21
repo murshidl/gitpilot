@@ -68,7 +68,7 @@ DESKTOP APP
   npm run tauri dev                     (opens the GitPilot window)
   npm run tauri build                   (release build)
     exe:       ..\..\target\release\gitpilot-app.exe
-    installer: ..\..\target\release\bundle\nsis\GitPilot_0.5.0_x64-setup.exe
+    installer: ..\..\target\release\bundle\nsis\GitPilot_0.5.1_x64-setup.exe
   Docker Desktop must be running for Semgrep/Trivy; the Security screen shows
   "engine not running" when it is stopped (quit Docker Desktop, wsl --shutdown, restart).
 
@@ -91,5 +91,14 @@ SERVERS AND DEPLOY ENVIRONMENTS (v0.5.0)
   gitpilot push -m "Add uat deploy"
   gitpilot deploy uat
   In the app: Servers (add, test) and the project's Deploy screen.
+
+POLISH (v0.5.1)
+  gitpilot pipeline failures --open                 (latest failed run: step, log tail, VS Code at the line)
+  gitpilot untrack .env --dry-run ; gitpilot untrack .env    (then: gitpilot sync)
+  gitpilot branch update --from develop             (conflicts: fix in VS Code, gitpilot branch continue / abort)
+  gitpilot pr open --from feature/x --base develop
+  gitpilot local plan ; gitpilot local up --write-files [--postgres] ; gitpilot local logs ; gitpilot local down
+  In the app: Actions (Why it failed), Push & Sync (Stop tracking), Branches & PRs (Update from…,
+  From selector, Delete local copy), Deploy (This PC), Projects (✕ Remove from GitPilot).
 
 READ: README.md and docs/CI_CD_GUIDE.md

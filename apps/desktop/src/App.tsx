@@ -7,6 +7,7 @@ import Account from "./screens/Account";
 import Actions from "./screens/Actions";
 import Branches from "./screens/Branches";
 import Deploy from "./screens/Deploy";
+import LocalDeploy from "./screens/LocalDeploy";
 import Servers from "./screens/Servers";
 import ImportProject from "./screens/ImportProject";
 import NewProject from "./screens/NewProject";
@@ -298,7 +299,11 @@ export default function App() {
               </div>
               <div className={shown("deploy")}>
                 {offline ? (
-                  notOnGitHub
+                  <section>
+                    <h1>Deploy — {p.name}</h1>
+                    <LocalDeploy project={p} active={current && page === "deploy"} />
+                    {notOnGitHub}
+                  </section>
                 ) : (
                   <Deploy
                     project={p}
@@ -322,6 +327,9 @@ export default function App() {
             <p>{current.confirmation.prompt}</p>
             {current.confirmation.kind === "merge_pr" && (
               <p className="small-text">This changes the default branch on GitHub (squash merge). Checks are green.</p>
+            )}
+            {current.confirmation.kind === "force_push" && (
+              <p className="small-text">Uses --force-with-lease: refused if GitHub's copy changed since your last fetch.</p>
             )}
             {staged.current[current.opId]?.length ? (
               <>

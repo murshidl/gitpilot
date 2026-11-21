@@ -24,7 +24,7 @@ function base() {
     kind_label: "Rust",
   });
   window.__projects = [project("gitpilot-ci-demo"), project("other-app")];
-  H.app_info = async () => ({ version: "0.5.0", platform: "windows", editors: [{ kind: "vs_code", name: "VS Code", program: "code.cmd" }] });
+  H.app_info = async () => ({ version: "0.5.1", platform: "windows", editors: [{ kind: "vs_code", name: "VS Code", program: "code.cmd" }] });
   H.auth_status = async () => ({
     gh_installed: true,
     git_installed: true,
@@ -481,7 +481,7 @@ async function main() {
       await page.waitForSelector("[data-testid=branches] >> text=● feature/login");
       const [create] = await calls(page, "branch_create");
       assert(create.args.from === "develop" && create.args.push === true, JSON.stringify(create.args));
-      const base = await page.inputValue(".card:has-text('Pull request from') select");
+      const base = await page.inputValue("[data-testid=pr-into]");
       assert(base === "develop", `feature PR base defaults to develop, got ${base}`);
       await page.click("text=Open pull request");
       await page.waitForSelector("[data-testid=pr-7]");
@@ -498,7 +498,7 @@ async function main() {
       await page.waitForSelector("[data-testid=merged] >> text=branch deleted");
       await page.waitForSelector("[data-testid=merged] button:has-text('Deploy to UAT')");
       // Release PR: develop -> main
-      const base2 = await page.inputValue(".card:has-text('Pull request from') select");
+      const base2 = await page.inputValue("[data-testid=pr-into]");
       assert(base2 === "main", `release PR base defaults to main, got ${base2}`);
       await page.click("text=Open pull request");
       await page.waitForSelector("[data-testid=pr-8] >> text=Release");
@@ -587,6 +587,278 @@ async function main() {
       await page.waitForSelector("[data-testid=import-done] >> text=(public)");
       const [apply] = await calls(page, "import_apply");
       assert(apply.args.visibility === "public", JSON.stringify(apply.args));
+      await page.close();
+    });
+
+    console.log("v0.5.1: CI failure details");
+    await check("failed run -> Why it failed -> step, hint, Open in VS Code at the line", async () => {
+      const page = await newPage(browser);
+      await page.evaluate(() => {
+        const H = window.__mock.handlers;
+        H.runs_list = async () => [
+          { id: 91, title: "break test", workflow: "GitPilot CI/CD", branch: "feature/fail", event: "push", status: "completed", conclusion: "failure", created_at: new Date().toISOString(), url: "https://github.com/murshidl/x/actions/runs/91" },
+          { id: 90, title: "ok", workflow: "GitPilot CI/CD", branch: "main", event: "push", status: "completed", conclusion: "success", created_at: new Date().toISOString(), url: "https://github.com/murshidl/x/actions/runs/90" },
+        ];
+        H.run_failure = async ({ runId }) => ({
+          run_id: runId, url: "https://github.com/murshidl/x/actions/runs/91", workflow: "GitPilot CI/CD", branch: "feature/fail", conclusion: "failure",
+          jobs: [{ name: "ci", conclusion: "failure", url: "u", steps: [{ number: 6, name: "Test", conclusion: "failure" }] }],
+          lines: [{ job: "ci", step: "Test", text: "thread 'tests::adds' panicked at src/lib.rs:12:9:" }, { job: "ci", step: "Test", text: "Error: Process completed with exit code 101." }],
+          total_lines: 230,
+          locations: [{ file: "src/lib.rs", line: 12, column: 9, message: "thread 'tests::adds' panicked at src/lib.rs:12:9:", exists: true }, { file: "gone.rs", line: 1, column: null, message: "x", exists: false }],
+          hints: [{ id: "trivy", title: "Trivy HIGH: tmp CVE-2026-44705", detail: "Upgrade tmp 0.2.3 → 0.2.4 …", url: "https://github.com/advisories?query=CVE-2026-44705" }],
+        });
+      });
+      await page.click("td:has-text('gitpilot-ci-demo')");
+      await page.click("button.nav:has-text('Actions')");
+      await page.waitForSelector("[data-testid=why-91]");
+      assert(!(await page.isVisible("[data-testid=why-90]")), "no failure button on green runs");
+      await page.click("[data-testid=why-91]");
+      await page.waitForSelector("[data-testid=run-failure] >> text=step 6: Test");
+      await page.waitForSelector("[data-testid=hint-trivy]");
+      assert(await page.isVisible("[data-testid=failure-locations] >> text=not in this checkout"), "missing files are not openable");
+      await page.screenshot({ path: path.join(SHOTS, "actions-why-failed.png") });
+      await page.click("[data-testid=failure-locations] button:has-text('Open in VS Code')");
+      const [open] = await calls(page, "open_editor");
+      assert(open.args.file === "src/lib.rs" && open.args.line === 12, JSON.stringify(open.args));
+      await page.click("[data-testid=hint-trivy] button:has-text('Advisory')");
+      const urls = (await calls(page, "open_url")).map((c) => c.args.url);
+      assert(urls.includes("https://github.com/advisories?query=CVE-2026-44705"), urls.join());
+      await page.close();
+    });
+
+    console.log("v0.5.1: Stop tracking + line endings + stderr");
+    await check("Push & Sync: stop tracking .env -> diff + history warning -> confirm -> committed", async () => {
+      const page = await newPage(browser);
+      await page.evaluate(() => {
+        const H = window.__mock.handlers;
+        const base = H.project_detail;
+        H.project_detail = async (a) => ({ ...(await base(a)), changes: [{ status: " M", file: "README.md" }, { status: " M", file: "src/main.rs" }], eol_only: ["src/main.rs"] });
+        H.import_fix_line_endings = async () => "* text=auto eol=lf";
+        H.untrack_suggestions = async () => [{ path: ".env", kind: "env", files: 1 }, { path: "node_modules", kind: "build_output", files: 1200 }];
+        H.untrack_search = async () => ["test-secret.txt"];
+        H.untrack_plan = async ({ items }) => ({ items, files: items, file_count: items.length, rules: items.map((i) => (i === ".env" ? ".env" : `/${i}`)), gitignore_diff: "--- a/.gitignore\n+++ b/.gitignore\n" + items.map((i) => `+${i}`).join("\n"), on_github: true, sensitive: items.filter((i) => i === ".env") });
+        H.untrack_apply = async ({ opId, items }) => {
+          const ev = (event) => window.__mock.emit("gitpilot://event", { opId, event });
+          ev({ type: "step_started", kind: "untrack", label: "git rm -r --cached" });
+          ev({ type: "step_finished", kind: "untrack", label: "git rm -r --cached", ok: true });
+          ev({ type: "child_output", program: "git", line: "warning: in the working copy of '.gitignore', CRLF will be replaced by LF the next time Git touches it", stderr: true });
+          ev({ type: "staged_files", files: items.map((i) => `${i} (stays on disk)`) });
+          const yes = await window.__mock.confirm(opId, "stop_tracking", `Stop tracking ${items.length} file(s) (they stay on this PC), add 1 .gitignore rule(s) and commit?`);
+          if (!yes) {
+            ev({ type: "unstaged" });
+            throw { kind: "cancelled", message: "Cancelled." };
+          }
+          ev({ type: "step_started", kind: "commit", label: "Stop tracking" });
+          ev({ type: "step_finished", kind: "commit", label: "Stop tracking", ok: true });
+          return { committed: true, file_count: items.length, rules: [".env"], commit: "abc1234", on_github: true, sensitive: [".env"] };
+        };
+      });
+      await page.click("td:has-text('gitpilot-ci-demo')");
+      await page.click("button.nav:has-text('Push & Sync')");
+      await page.waitForSelector("li:has-text('src/main.rs') >> text=line endings only");
+      await page.click("[data-testid=eol-only] button");
+      await page.waitForSelector("[data-testid=eol-only] >> text=* text=auto eol=lf");
+      await page.click("[data-testid=untrack-suggestions] button:has-text('.env')");
+      await page.waitForSelector("[data-testid=untrack-plan] >> text=+.env");
+      await page.waitForSelector("[data-testid=untrack-history] >> text=Rotate the secrets in .env");
+      await page.fill("[data-testid=stop-tracking] input[placeholder*='e.g. .env']", "secret");
+      await page.click("text=+ test-secret.txt");
+      await page.waitForSelector("[data-testid=untrack-selected] >> text=test-secret.txt");
+      await page.screenshot({ path: path.join(SHOTS, "stop-tracking-plan.png") });
+      await page.click("text=Stop tracking and commit");
+      await page.waitForSelector(".modal >> text=they stay on this PC");
+      await page.waitForSelector(".modal >> text=.env (stays on disk)");
+      await page.click(".modal button.primary");
+      await page.waitForSelector("[data-testid=untrack-done] >> text=abc1234");
+      const [apply] = await calls(page, "untrack_apply");
+      assert(JSON.stringify(apply.args.items) === JSON.stringify([".env", "test-secret.txt"]), JSON.stringify(apply.args));
+      // git's informational stderr line is not red.
+      const crlfClass = await page.getAttribute("[data-testid=stop-tracking] .log .line:has-text('CRLF will be replaced')", "class");
+      assert(!crlfClass.includes("err"), `stderr info line styled ${crlfClass}`);
+      await page.screenshot({ path: path.join(SHOTS, "stop-tracking-done.png") });
+      await page.close();
+    });
+
+    console.log("v0.5.1: update from develop, conflicts, PR From, merged branch");
+    await check("update from develop -> conflict list -> VS Code -> Continue; Abort restores; PR From other branch; delete merged copy", async () => {
+      const page = await newPage(browser);
+      await page.evaluate(() => {
+        const H = window.__mock.handlers;
+        const ev = (opId, kind, label, ok = true) => {
+          window.__mock.emit("gitpilot://event", { opId, event: { type: "step_started", kind, label } });
+          window.__mock.emit("gitpilot://event", { opId, event: { type: "step_finished", kind, label, ok } });
+        };
+        const br = (name, extra = {}) => ({ name, local: true, remote: true, current: false, ahead: 0, behind: 0, last_commit: "abc1234 x (1 minute ago)", protected: name === "main" || name === "develop", gone: false, ...extra });
+        window.__b = {
+          current: "feature/x", default_branch: "main", has_develop: true, dirty: [],
+          branches: [br("main"), br("develop"), br("feature/x", { current: true }), br("feature/side", { remote: false, ahead: 1 }), br("feature/done", { remote: false, gone: true, ahead: 2 })],
+        };
+        window.__op = null;
+        H.branches_list = async () => window.__b;
+        H.prs_list = async () => [];
+        H.update_info = async () => ({ in_progress: window.__op, rebase: { allowed: true, pushed: true, reason: null } });
+        H.branch_update = async ({ opId, base, mode }) => {
+          ev(opId, "update", `git ${mode} origin/${base}`, false);
+          window.__op = { kind: mode, conflicted: ["src/app.ts"], branch: "feature/x" };
+          return { state: "conflicts", mode, branch: "feature/x", base, incoming: 1, conflicted: ["src/app.ts"], needs_force_push: false };
+        };
+        H.branch_continue = async ({ opId }) => {
+          ev(opId, "update", "git commit --no-edit (merge)");
+          window.__op = null;
+          return { state: "updated", mode: "merge", branch: "feature/x", base: "", incoming: 0, conflicted: [], needs_force_push: false };
+        };
+        H.branch_abort = async ({ opId }) => {
+          ev(opId, "update", "git merge --abort");
+          window.__op = null;
+          return "merge";
+        };
+        H.branch_push = async () => "feature/x";
+        H.pr_open = async ({ base, head }) => ({ number: 9, url: "https://github.com/murshidl/x/pull/9", state: "OPEN", title: head, head, base, mergeable: "MERGEABLE", checks_state: "pending", checks: [] });
+        H.branch_delete_local = async ({ opId, name }) => {
+          const yes = await window.__mock.confirm(opId, "delete_branch", `Delete the local copy of ${name}? Its work is on GitHub (merged); nothing else changes.`);
+          if (!yes) throw { kind: "cancelled", message: "Cancelled." };
+          window.__b.branches = window.__b.branches.filter((b) => b.name !== name);
+        };
+      });
+      await page.click("td:has-text('gitpilot-ci-demo')");
+      await page.click("button.nav:has-text('Branches')");
+      await page.waitForSelector("[data-testid='sync-feature/done'] >> text=merged on GitHub / deleted remotely");
+      assert((await page.textContent("[data-testid='sync-feature/side']")).includes("not pushed"), "unpushed stays 'not pushed'");
+      await page.screenshot({ path: path.join(SHOTS, "branches-merged-gone.png") });
+      // Update from develop with a conflict, then Abort.
+      assert((await page.inputValue("[data-testid=update-from] select")) === "develop", "base defaults to develop");
+      await page.click("[data-testid=update-from] button:has-text('Update from develop')");
+      await page.waitForSelector("[data-testid=conflicts] >> text=src/app.ts");
+      await page.click("[data-testid=conflicts] button:has-text('Open in VS Code')");
+      const [open] = await calls(page, "open_editor");
+      assert(open.args.file === "src/app.ts", JSON.stringify(open.args));
+      await page.screenshot({ path: path.join(SHOTS, "update-conflicts.png") });
+      await page.click("[data-testid=conflicts] button:has-text('Abort')");
+      await page.waitForSelector("[data-testid=aborted]");
+      await page.waitForSelector("[data-testid=conflicts]", { state: "detached" });
+      // Again: resolve -> Continue -> Push branch.
+      await page.click("[data-testid=update-from] button:has-text('Update from develop')");
+      await page.waitForSelector("[data-testid=conflicts]");
+      await page.click("[data-testid=conflicts] button:has-text('Continue')");
+      await page.waitForSelector("[data-testid=updated]");
+      await page.click("[data-testid=updated] button:has-text('Push branch')");
+      // PR from a non-current branch: target follows (feature -> develop).
+      await page.selectOption("[data-testid=pr-from]", "feature/side");
+      assert((await page.inputValue("[data-testid=pr-into]")) === "develop", "feature PR into develop");
+      await page.click("[data-testid=pr-form] button:has-text('Open pull request')");
+      await page.waitForFunction(() => window.__calls.some((c) => c.cmd === "pr_open"));
+      const [pr] = await calls(page, "pr_open");
+      assert(pr.args.head === "feature/side" && pr.args.base === "develop", JSON.stringify(pr.args));
+      await page.selectOption("[data-testid=pr-from]", "develop");
+      assert((await page.inputValue("[data-testid=pr-into]")) === "main", "develop PR into main");
+      // Delete the merged local copy (confirmed).
+      await page.click("tr:has-text('feature/done') button:has-text('Delete local copy')");
+      await page.waitForSelector(".modal >> text=Delete the local copy of feature/done");
+      await page.click(".modal button.primary");
+      await page.waitForSelector("[data-testid='sync-feature/done']", { state: "detached" });
+      const body = await page.textContent("body");
+      assert(!body.includes("Create setup branch"), "no misleading step label");
+      await page.close();
+    });
+
+    console.log("v0.5.1: Deploy to This PC");
+    await check("plan -> Deploy to This PC (confirm) -> healthy -> Logs -> Stop; engine down banner", async () => {
+      const page = await newPage(browser);
+      await page.evaluate(() => {
+        const H = window.__mock.handlers;
+        window.__running = false;
+        H.env_list = async () => [];
+        H.servers_list = async () => [];
+        H.local_plan = async () => ({
+          project: "gitpilot-ci-demo", supported: true, reason: null, docker: window.__engine ?? "available", source: "Next.js (generated)", has_dockerfile: false,
+          files: [{ path: "Dockerfile", content: "FROM node:22-alpine AS deps\nUSER app\nHEALTHCHECK …", exists: false }, { path: ".dockerignore", content: ".env\n", exists: false }],
+          port: 3000, url: "http://localhost:3000", next_standalone: false, prisma: true, postgres_suggested: true, uses_env_file: true, compose_file: "C:\\Users\\CSS\\AppData\\Local\\gitpilot\\GitPilot\\data\\local-deploy\\x\\compose.yml", notes: ["Tip: add output: \"standalone\""],
+        });
+        H.local_status = async () => ({ running: window.__running, services: window.__running ? [{ service: "app", state: "running", health: "healthy" }, { service: "db", state: "running", health: "healthy" }] : [], url: "http://localhost:3000" });
+        H.local_up = async ({ opId, postgres, writeFiles, port }) => {
+          const yes = await window.__mock.confirm(opId, "local_deploy", `Build and run gitpilot-ci-demo with Docker on this PC at http://localhost:${port}${postgres ? " with a local Postgres database" : ""}?`);
+          if (!yes) throw { kind: "cancelled", message: "Cancelled." };
+          window.__mock.emit("gitpilot://event", { opId, event: { type: "step_started", kind: "docker", label: "docker compose up --build" } });
+          window.__mock.emit("gitpilot://event", { opId, event: { type: "child_output", program: "docker", line: " Container gitpilot-x-app-1  Healthy", stderr: true } });
+          window.__mock.emit("gitpilot://event", { opId, event: { type: "step_finished", kind: "docker", label: "docker compose up --build", ok: true } });
+          window.__running = true;
+          return { url: `http://localhost:${port}`, healthy: true, http_status: 200, services: [], written: writeFiles ? ["Dockerfile", ".dockerignore"] : [] };
+        };
+        H.local_logs = async () => ["app-1  | ▲ Next.js 16", "app-1  | ✓ Ready in 120ms"];
+        H.local_down = async () => {
+          window.__running = false;
+        };
+      });
+      await page.click("td:has-text('gitpilot-ci-demo')");
+      await page.click("button.nav:has-text('Deploy')");
+      await page.waitForSelector("[data-testid=local-deploy] >> text=Next.js (generated)");
+      assert(await page.locator("[data-testid=local-deploy] label:has-text('Local Postgres') input").isChecked(), "postgres suggested for Prisma+PostgreSQL");
+      await page.click("[data-testid=local-deploy] button:has-text('Deploy to This PC')");
+      await page.waitForSelector(".modal >> text=with a local Postgres database");
+      await page.click(".modal button.primary");
+      await page.waitForSelector("[data-testid=local-result] >> text=Running and healthy: http://localhost:3000 (HTTP 200)");
+      await page.waitForSelector("[data-testid=local-services] >> text=healthy");
+      const [up] = await calls(page, "local_up");
+      assert(up.args.postgres === true && up.args.writeFiles === true && up.args.port === 3000, JSON.stringify(up.args));
+      await page.click("[data-testid=local-deploy] button:has-text('Logs')");
+      await page.waitForSelector("text=Ready in 120ms");
+      await page.screenshot({ path: path.join(SHOTS, "deploy-this-pc.png") });
+      await page.click("[data-testid=local-deploy] button:text-is('Stop')");
+      await page.waitForSelector("[data-testid=local-deploy] .badge:has-text('stopped')");
+      await page.evaluate(() => (window.__engine = "engine_down"));
+      await page.click("[data-testid=local-deploy] button:has-text('Refresh')");
+      await page.waitForSelector("[data-testid=engine-down] >> text=wsl --shutdown");
+      assert(await page.isDisabled("[data-testid=local-deploy] button:has-text('Deploy to This PC')"), "disabled while engine down");
+      await page.close();
+    });
+
+    console.log("v0.5.1: Remove from GitPilot, empty repo, build output");
+    await check("workspace project -> Remove from GitPilot; empty GitHub repo -> ✗ + Publish into it; build output -> Stop tracking", async () => {
+      const page = await newPage(browser);
+      await page.evaluate(() => {
+        const H = window.__mock.handlers;
+        H.project_remove = async ({ path }) => {
+          window.__projects = window.__projects.filter((p) => p.path !== path);
+          return "private/other-app";
+        };
+        H["plugin:dialog|open"] = async () => "C:\\P\\Private\\qr-code";
+        H.project_add = async () => ({ label: "Private/qr-code", group: "Private", name: "qr-code", path: "C:\\P\\Private\\qr-code", kind: "static", kind_label: "Static HTML" });
+        H.import_analyze = async () => ({
+          path: "C:\\P\\Private\\qr-code", name: "qr-code", technology: "static", technology_label: "Static HTML", framework: null, package_manager: null, lockfile: null,
+          scripts: [], workflows: [], dockerfile: false, compose: [], monorepo: [], has_gitpilot_config: false, secret_findings: [],
+          git: { is_repo: true, nested: false, has_commits: false, branch: "main", default_branch: null, origin: "https://github.com/murshidl/qr-code.git", github_repo: "murshidl/qr-code", dirty: ["?? index.html"], ahead: null, behind: null, remote_empty: true, line_ending_files: [] },
+          checks: [
+            { id: "origin", level: "ok", title: "origin: murshidl/qr-code", detail: null },
+            { id: "empty_repo", level: "fail", title: "GitHub repository murshidl/qr-code is empty (no branches)", detail: "Use “Publish into it”" },
+            { id: "build_output_tracked", level: "warn", title: "Build output committed: dist (3 files)", detail: null },
+          ],
+          gitignore_suggestions: [], tracked_build_output: [{ path: "dist", kind: "build_output", files: 3 }], blocking: false, route: "publish_into",
+        });
+        H.untrack_suggestions = async () => [];
+        H.untrack_plan = async ({ items }) => ({ items, files: ["dist/a.js"], file_count: 3, rules: ["dist/"], gitignore_diff: "+dist/", on_github: false, sensitive: [] });
+        H.import_preview = async ({ mode }) => ({ mode, route: "publish_into", config_toml: "schema_version = 1\n", workflow_yaml: "# managed-by: gitpilot\n", writes: ["gitpilot.toml"], deletions: [], branch: "gitpilot/setup", base: null, pins: [], warnings: [] });
+        H.import_apply = async ({ opId }) => {
+          const yes = await window.__mock.confirm(opId, "publish", "Commit these staged files and push them as the first branch of murshidl/qr-code?");
+          if (!yes) throw { kind: "cancelled", message: "Cancelled." };
+          return { route: "publish_into", repository: "murshidl/qr-code", branch: "main", history_scanned: true, files: ["gitpilot.toml"] };
+        };
+      });
+      // Remove a workspace (Private) project: folder kept.
+      await page.click("tr:has-text('other-app') button[title*='Remove from GitPilot']");
+      await page.click("[data-testid=remove-other-app]");
+      await page.waitForSelector("td:has-text('other-app')", { state: "detached" });
+      // Empty repo import.
+      await page.click("button.nav:has-text('Add existing')");
+      await page.click("text=Choose folder…");
+      await page.waitForSelector("[data-testid=health-report] .check-fail >> text=is empty");
+      await page.waitForSelector("[data-testid=publish-into-note]");
+      await page.waitForSelector("[data-testid=build-output] [data-testid=untrack-plan] >> text=+dist/");
+      await page.screenshot({ path: path.join(SHOTS, "import-empty-repo.png") });
+      await page.click("button:has-text('Next: CI mode'):not([disabled])");
+      await page.click("button:has-text('Publish into it')");
+      await page.waitForSelector(".modal >> text=first branch of murshidl/qr-code");
+      await page.click(".modal button.primary");
+      await page.waitForSelector("[data-testid=import-done] >> text=Pushed main into murshidl/qr-code");
       await page.close();
     });
   } finally {

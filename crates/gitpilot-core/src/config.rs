@@ -17,6 +17,8 @@ pub struct AppConfig {
     pub project_root: PathBuf,
     pub default_visibility: Visibility,
     pub registered_projects: BTreeMap<String, PathBuf>,
+    /// Workspace folders removed from GitPilot's list (the folders are not touched).
+    pub hidden_projects: Vec<PathBuf>,
 }
 
 impl Default for AppConfig {
@@ -29,6 +31,7 @@ impl Default for AppConfig {
             project_root: home.join("GitPilotProjects"),
             default_visibility: Visibility::Private,
             registered_projects: BTreeMap::new(),
+            hidden_projects: Vec::new(),
         }
     }
 }

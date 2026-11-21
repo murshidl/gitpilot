@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, newOpId } from "./api";
-import { applyStep, location, openable, STEP_TITLES, type Badge as BadgeT, type Step } from "./logic";
+import { applyStep, location, openable, STEP_TITLES, stderrIsError, stripAnsi, type Badge as BadgeT, type Step } from "./logic";
 import type { CommandError, EngineEvent, Finding } from "./types";
 
 export function Badge({ badge }: { badge: BadgeT }) {
@@ -38,7 +38,10 @@ export function useOperation() {
     setSteps((s) => applyStep(s, e));
     switch (e.type) {
       case "child_output":
-        setLog((l) => [...l, { text: e.line, tone: e.stderr ? "err" : "out" }]);
+        setLog((l) => {
+          const text = stripAnsi(e.line);
+          return [...l, { text, tone: e.stderr && stderrIsError(text) ? "err" : "out" }];
+        });
         break;
       case "info":
       case "notice":

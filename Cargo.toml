@@ -6,13 +6,13 @@ members = ["crates/gitpilot-core", "crates/gitpilot-cli", "apps/desktop/src-taur
 default-members = ["crates/gitpilot-core", "crates/gitpilot-cli"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 authors = ["GitPilot contributors"]
 license = "MIT"
 
 [workspace.dependencies]
-gitpilot-core = { path = "crates/gitpilot-core", version = "0.5.0" }
+gitpilot-core = { path = "crates/gitpilot-core", version = "0.5.1" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 dialoguer = "0.11"
@@ -25,3 +25,4 @@ serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
 toml = "1"
+getrandom = "0.3"
